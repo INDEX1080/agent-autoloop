@@ -20,12 +20,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 import { after, test } from "node:test";
 import { updateCode } from "../cli/update.ts";
 import { releaseOf } from "../host/version.ts";
 
+import { testShell, shellPath } from "./test-shell.ts";
+
+const windows = process.platform === "win32";
 const PUBLISHED = "https://github.com/KKKKhazix/agent-autoloop.git";
 const PUBLISHED_HTTPS = "https://github.com/KKKKhazix/agent-autoloop";
 const PUBLISHED_SSH = "git@github.com:KKKKhazix/agent-autoloop.git";
@@ -46,6 +49,7 @@ writeFileSync(
   `[url "${pathToFileURL(original).href}"]\n\tinsteadOf = ${PUBLISHED}\n\tinsteadOf = ${PUBLISHED_HTTPS}\n\tinsteadOf = ${PUBLISHED_SSH}\n${LOOKALIKES.map((url) => `\tinsteadOf = ${url}\n`).join("")}[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n`,
 );
 process.env.GIT_CONFIG_GLOBAL = gitConfig;
+process.env.GIT_ALLOW_PROTOCOL = "file";
 process.env.GIT_CONFIG_SYSTEM = "/dev/null";
 const git = (cwd: string, ...args: string[]) =>
   execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
@@ -159,16 +163,49 @@ function runInstaller(person: string, env: NodeJS.ProcessEnv = {}) {
   const tools = join(person, "tools");
   mkdirSync(bin, { recursive: true });
   mkdirSync(tools, { recursive: true });
-  const found = (name: string) => execFileSync("/bin/sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
+  const found = (name: string) => execFileSync(testShell, ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
   for (const name of ["git", "node", "mkdir", "ln", "cat", "chmod", "sed", "sort", "tail"]) {
-    if (!existsSync(join(tools, name))) symlinkSync(found(name), join(tools, name));
+    const file = join(tools, name);
+    if (existsSync(file)) continue;
+    if (!windows) symlinkSync(found(name), file);
+    else {
+      const program =
+        name === "node" ? shellPath(process.execPath) : name === "git" ? found("git") : "/usr/bin/" + name;
+      const args = name === "ln" ? '"$2" "$3"' : '"$@"';
+      const prepare = name === "mkdir" ? 'if [ "$1 $2 $3" = "-p -m 700" ]; then shift 3; set -- -p "$@"; fi' : "";
+      writeFileSync(
+        file,
+        `#!/bin/sh\n${prepare}\n${name === "git" ? `export PATH="${posix.dirname(program)}:/usr/bin:${shellPath(process.env.SystemRoot!)}/System32"` : ""}\nexec "${program}" ${args}\n`,
+        { mode: 0o755 },
+      );
+    }
   }
-  return spawnSync("/bin/sh", [script, "--no-service"], {
+  const argv = windows
+    ? [
+        "-c",
+        'export HOME="$1" PATH="$2" AGENT_AUTOLOOP_HOME="$1/hub"; exec /bin/sh "$3" --no-service',
+        "install",
+        shellPath(person),
+        [bin, tools].map(shellPath).join(":"),
+        shellPath(script),
+      ]
+    : [script, "--no-service"];
+  return spawnSync(windows ? testShell : "/bin/sh", argv, {
+    windowsHide: true,
     env: {
+      GIT_ALLOW_PROTOCOL: "file",
+      ...(windows && {
+        SystemRoot: process.env.SystemRoot,
+        USERPROFILE: person,
+        TEMP: process.env.TEMP,
+        TMP: process.env.TMP,
+        ComSpec: process.env.ComSpec,
+        WINDIR: process.env.WINDIR,
+      }),
       GIT_CONFIG_GLOBAL: gitConfig,
       GIT_CONFIG_SYSTEM: "/dev/null",
       HOME: person,
-      PATH: `${bin}:${tools}`,
+      PATH: windows ? "" : `${bin}:${tools}`,
       RAN: ran,
       AGENT_AUTOLOOP_HOME: join(person, "hub"),
       ...env,
@@ -244,7 +281,7 @@ test("a repository given to the installer by hand is installed as it stands", ()
 test("the installer stops when it can't look at the releases, rather than installing main", () => {
   const person = join(dir, "no-look");
   mkdirSync(join(person, "tools"), { recursive: true });
-  const real = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const real = execFileSync(testShell, ["-c", "command -v git"], { encoding: "utf8" }).trim();
   const git = join(person, "tools", "git");
   writeFileSync(git, `#!/bin/sh\n[ "$1" = ls-remote ] && exit 128\nexec "${real}" "$@"\n`);
   chmodSync(git, 0o755);

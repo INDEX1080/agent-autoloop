@@ -27,14 +27,12 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { after, test } from "node:test";
 
-import { testShell } from "./test-shell.ts";
+import { shellPath, testShell } from "./test-shell.ts";
 import { powershell, psQuote } from "../host/command.ts";
 
 const windows = process.platform === "win32";
 const agentCommand = windows ? `"${process.execPath}"` : "true";
 const sh = windows ? testShell : "/bin/sh";
-const shellPath = (path: string) =>
-  windows ? path.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive) => "/" + drive.toLowerCase()) : path;
 const repo = join(import.meta.dirname, "..");
 const script = join(repo, "install.sh");
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-autoloop-install-")));

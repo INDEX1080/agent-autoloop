@@ -12,7 +12,7 @@ const project = join(scratch, "project");
 mkdirSync(project);
 process.env.AGENT_AUTOLOOP_HOME = home;
 process.env.SHELL = "/bin/sh";
-after(() => rmSync(scratch, { recursive: true, force: true }));
+after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
 const { createWorker } = await import("../worker/worker.ts");
 
 test("install paths and command arguments stay literal through the worker wrapper", async () => {

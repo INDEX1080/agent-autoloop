@@ -11,21 +11,25 @@ import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { setup } from "./helpers.ts";
 
+import { createRequire } from "node:module";
+import { linuxFixture } from "./test-shell.ts";
 const home = setup("service-running");
 const person = join(home, "person");
 const fakes = join(home, "fakes");
 const calls = join(home, "calls");
 mkdirSync(person);
 mkdirSync(fakes);
-process.env.HOME = person;
-process.env.PATH = `${fakes}:${process.env.PATH}`;
+process.env.USERPROFILE = process.env.HOME = person;
+process.env.PATH = `${fakes}${delimiter}${process.env.PATH}`;
 const actual = process.platform;
 const onLinux = () => Object.defineProperty(process, "platform", { value: "linux" });
-onLinux();
+const preload = actual === "win32" ? linuxFixture(home, join(fakes, "systemctl")) : undefined;
+if (preload) createRequire(import.meta.url)(preload);
+else onLinux();
 const { notFromService, restartService, serviceRunning, systemUnit, untilAnswering } =
   await import("../host/service.ts");
 
@@ -69,8 +73,7 @@ test("running the installer again leaves a system-level unit to its owner just a
     process.execPath,
     [
       "--disable-warning=ExperimentalWarning",
-      "--import",
-      onLinuxFirst,
+      ...(preload ? ["--require", preload] : ["--import", onLinuxFirst]),
       join(import.meta.dirname, "..", "bin", "agent-autoloop.ts"),
       "service",
       "install",
@@ -165,8 +168,7 @@ test("doctor says a system-level unit is running", () => {
     process.execPath,
     [
       "--disable-warning=ExperimentalWarning",
-      "--import",
-      onLinuxFirst,
+      ...(preload ? ["--require", preload] : ["--import", onLinuxFirst]),
       join(import.meta.dirname, "..", "bin", "agent-autoloop.ts"),
       "doctor",
     ],

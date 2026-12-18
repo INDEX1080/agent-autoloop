@@ -22,9 +22,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { after, test } from "node:test";
 
+import { pathToFileURL } from "node:url";
+import { linuxFixture } from "./test-shell.ts";
+import { canSymlink } from "./helpers.ts";
+
+const windows = process.platform === "win32";
+const linkType = canSymlink() ? "file" : "junction";
 const repo = join(import.meta.dirname, "..");
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-autoloop-uninstall-")));
 const children: ChildProcess[] = [];
@@ -63,7 +69,9 @@ function install() {
     ...process.env,
     HOME: person,
     USERPROFILE: person,
-    PATH: [standIns, join(person, ".local", "bin"), elsewhere, mine, theirs, dangling, "/usr/bin", "/bin"].join(":"),
+    PATH: [standIns, join(person, ".local", "bin"), elsewhere, mine, theirs, dangling, "/usr/bin", "/bin"].join(
+      delimiter,
+    ),
   };
   for (const name of [
     "AGENT_AUTOLOOP_HOME",
@@ -74,21 +82,32 @@ function install() {
   ])
     delete env[name];
   const program = join(app, "bin", "agent-autoloop.ts");
+  // Only init needs the native CLI. Uninstall exercises systemd ownership and never contacts Task Scheduler.
+  const preload = windows
+    ? ["--require", linuxFixture(person, join(standIns, "systemctl"), linkType === "junction")]
+    : [];
   const run = (args: string[], over: NodeJS.ProcessEnv = {}) =>
-    spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", program, ...args], {
-      env: { ...env, ...over },
-      encoding: "utf8",
-      timeout: 30_000,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  const set = run(["init", "--no-service", "--command", "true", "--port", "3999"]);
+    spawnSync(
+      process.execPath,
+      ["--disable-warning=ExperimentalWarning", ...(args[0] === "init" ? [] : preload), program, ...args],
+      {
+        env: { ...env, ...over },
+        encoding: "utf8",
+        timeout: 30_000,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  const set = run(["init", "--no-service", "--command", windows ? `"${process.execPath}"` : "true", "--port", "3999"]);
   assert.equal(set.status, 0, set.stderr);
-  symlinkSync(program, join(person, ".local", "bin", "agent-autoloop"));
-  symlinkSync(program, join(elsewhere, "agent-autoloop"));
+  for (const place of [join(person, ".local", "bin"), elsewhere]) {
+    const file = join(place, "agent-autoloop");
+    symlinkSync(program, file, linkType);
+    assert.equal(readlinkSync(file), program);
+  }
   writeFileSync(join(mine, "agent-autoloop"), "#!/bin/sh\necho mine\n");
-  symlinkSync(join(mine, "agent-autoloop"), join(theirs, "agent-autoloop"));
-  symlinkSync(join(person, "gone"), join(dangling, "agent-autoloop"));
-  return { person, hub, app, env, run, called, elsewhere, mine, theirs, dangling, program };
+  symlinkSync(join(mine, "agent-autoloop"), join(theirs, "agent-autoloop"), linkType);
+  symlinkSync(join(person, "gone"), join(dangling, "agent-autoloop"), linkType);
+  return { person, hub, app, env, preload, run, called, elsewhere, mine, theirs, dangling, program };
 }
 type Install = ReturnType<typeof install>;
 const skillLink = ({ person }: Install) => join(person, ".claude", "skills", "agent-autoloop");
@@ -148,9 +167,10 @@ test("at a terminal only confirming removes the program, and every answer preser
       process.execPath,
       [
         "--disable-warning=ExperimentalWarning",
+        ...it.preload,
         "--input-type=module",
         "-e",
-        `const { uninstall } = await import(${JSON.stringify(join(it.app, "cli", "uninstall.ts"))});
+        `const { uninstall } = await import(${JSON.stringify(pathToFileURL(join(it.app, "cli", "uninstall.ts")).href)});
          await uninstall(false, async () => ${JSON.stringify(words)});`,
       ],
       { env: it.env, encoding: "utf8", timeout: 30_000 },
@@ -182,7 +202,7 @@ test("installing the service again brings back a Skill link that uninstalling to
 
 test("a hub started by hand is stopped too; a process that only has the old number isn't", async () => {
   const it = install();
-  const asIfUp = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "agent-autoloop", "up"], {
+  const asIfUp = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)", "agent-autoloop", "up"], {
     stdio: "ignore",
   });
   children.push(asIfUp);
@@ -192,7 +212,7 @@ test("a hub started by hand is stopped too; a process that only has the old numb
   await stopped;
 
   const other = install();
-  const someoneElse = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+  const someoneElse = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], { stdio: "ignore" });
   children.push(someoneElse);
   writeFileSync(join(other.hub, "up.pid"), String(someoneElse.pid));
   assert.equal(other.run(["uninstall", "--yes"]).status, 0);
@@ -229,6 +249,7 @@ test("without a terminal uninstall asks for --yes before removing anything", () 
   assert.notEqual(done.status, 0);
   assert.match(done.stderr, /--yes/);
   assert.ok(existsSync(it.app));
+  assert.ok(isThere(skillLink(it)));
   assert.ok(isThere(join(it.person, ".local", "bin", "agent-autoloop")));
 });
 

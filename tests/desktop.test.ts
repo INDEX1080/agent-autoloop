@@ -16,6 +16,12 @@ import { after, test } from "node:test";
 import { setup } from "./helpers.ts";
 import type { Card } from "../host/channels.ts";
 
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { testShell } from "./test-shell.ts";
+
+const windows = process.platform === "win32";
+const agentCommand = windows ? `"${process.execPath}"` : "true";
 const dir = mkdtempSync(join(tmpdir(), "agent-autoloop-desktop-"));
 const rulesFile = join(dir, "rules.json");
 const rulesWith = (channels: object) => ({
@@ -108,7 +114,25 @@ async function deliver(cards: Card[], beforeCard: (index: number) => void = () =
       return {};
     },
   };
-  await desktop({ hub: hub as any, options: {}, log: (line: string) => logged.push(line), signal: stop.signal });
+  // These cases check notify-send argv and DISPLAY. Keep the Windows desktop out of the test.
+  const original = childProcess.execFile;
+  if (windows) {
+    Object.defineProperty(process, "platform", { value: "linux" });
+    childProcess.execFile = ((program: string, args: string[], options: object, done: () => void) => {
+      assert.equal(program, "notify-send");
+      return original(testShell, [join(process.env.PATH!, program), ...args], options, done);
+    }) as typeof original;
+    syncBuiltinESMExports();
+  }
+  try {
+    await desktop({ hub: hub as any, options: {}, log: (line: string) => logged.push(line), signal: stop.signal });
+  } finally {
+    if (windows) {
+      Object.defineProperty(process, "platform", { value: "win32" });
+      childProcess.execFile = original;
+      syncBuiltinESMExports();
+    }
+  }
   return { reports, logged };
 }
 
@@ -268,7 +292,13 @@ const program = (env: NodeJS.ProcessEnv, ...args: string[]) =>
     timeout: 30_000,
   });
 const installEnv = (place: string) => {
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: realPath, HOME: place, AGENT_AUTOLOOP_HOME: place };
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: realPath,
+    HOME: place,
+    USERPROFILE: place,
+    AGENT_AUTOLOOP_HOME: place,
+  };
   delete env.AGENT_AUTOLOOP_RULES;
   delete env.AGENT_AUTOLOOP_PUBLIC_URL;
   return env;
@@ -277,7 +307,7 @@ const installEnv = (place: string) => {
 test("init turns it on in both files, with a key of its own", () => {
   const place = join(dir, "new");
   const env = installEnv(place);
-  const done = program(env, "init", "--no-service", "--command", "true", "--port", "3999");
+  const done = program(env, "init", "--no-service", "--command", agentCommand, "--port", "3999");
   assert.equal(done.status, 0, done.stderr);
   const rules = JSON.parse(readFileSync(join(place, "rules.json"), "utf8"));
   const config = JSON.parse(readFileSync(join(place, "config.json"), "utf8"));
@@ -293,7 +323,7 @@ test("a rules file already there stays as it was, and no channel is added beside
   mkdirSync(place);
   const theirs = JSON.stringify(rulesWith({}));
   writeFileSync(join(place, "rules.json"), theirs);
-  const done = program(installEnv(place), "init", "--no-service", "--command", "true", "--port", "3999");
+  const done = program(installEnv(place), "init", "--no-service", "--command", agentCommand, "--port", "3999");
   assert.equal(done.status, 0, done.stderr);
   assert.equal(readFileSync(join(place, "rules.json"), "utf8"), theirs);
   assert.equal(JSON.parse(readFileSync(join(place, "config.json"), "utf8")).channels, undefined);
