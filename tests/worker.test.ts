@@ -28,12 +28,15 @@
 // something holding its output, or closes its output and stays, holds its place until the time limit and loses the real
 // reason. Seeing a final message before a process exits must not hide its failing exit code.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { acpAgent, setup } from "./helpers.ts";
+import { testShell } from "./test-shell.ts";
 
+const windows = process.platform === "win32";
+const posixTest = windows ? test.skip : test;
 const home = setup("worker");
 const folder = join(home, "project");
 mkdirSync(folder);
@@ -49,7 +52,7 @@ writeFileSync(
   join(home, "plugins", "scripted", "agent.ts"),
   `
 export default {
-  command: (t) => ["/bin/sh", "-c", t.command[0], "scripted", t.resume ?? "", t.prompt],
+  command: (t) => [${JSON.stringify(testShell)}, "-c", t.command[0], "scripted", t.resume ?? "", t.prompt],
   read(stdout, code, stderr) {
     const session = /session=(\\S+)/.exec(stdout)?.[1];
     const finished = stdout.includes("TURN-OVER");
@@ -69,7 +72,7 @@ writeFileSync(
   join(home, "plugins", "unreadable", "agent.ts"),
   `
 export default {
-  command: (t) => ["/bin/sh", "-c", t.command[0]],
+  command: (t) => [${JSON.stringify(testShell)}, "-c", t.command[0]],
   read() { throw new Error("no idea what this says"); },
   link: (s) => "app://" + s,
 };`,
@@ -81,7 +84,7 @@ writeFileSync(
   join(home, "plugins", "reads-then-not", "agent.ts"),
   `
 export default {
-  command: (t) => ["/bin/sh", "-c", t.command[0]],
+  command: (t) => [${JSON.stringify(testShell)}, "-c", t.command[0]],
   read(out, code) {
     if (code === null) return { session: "the-real-one" };
     throw new Error("can't read it now");
@@ -96,7 +99,7 @@ writeFileSync(
   join(home, "plugins", "naive", "agent.ts"),
   `
 export default {
-  command: (t) => ["/bin/sh", "-c", t.command[0], "naive", t.resume ?? "", t.session],
+  command: (t) => [${JSON.stringify(testShell)}, "-c", t.command[0], "naive", t.resume ?? "", t.session],
   read(out, code, err) {
     if (code !== null && code !== 0) return { error: err.trim() || "boom" };
     return JSON.parse(out);
@@ -111,7 +114,7 @@ writeFileSync(
   join(home, "plugins", "no-link", "agent.ts"),
   `
 export default {
-  command: (t) => ["/bin/sh", "-c", t.command[0], "no-link", t.resume ?? "", t.prompt],
+  command: (t) => [${JSON.stringify(testShell)}, "-c", t.command[0], "no-link", t.resume ?? "", t.prompt],
   read(stdout, code) {
     const session = /session=(\\S+)/.exec(stdout)?.[1];
     if (code === null) return { session };
@@ -126,7 +129,7 @@ writeFileSync(
   join(home, "plugins", "silent", "agent.ts"),
   `
 export default {
-  command: (t) => ["/bin/sh", "-c", t.command[0]],
+  command: (t) => [${JSON.stringify(testShell)}, "-c", t.command[0]],
   read() {},
 };`,
 );
@@ -137,7 +140,7 @@ writeFileSync(
   join(home, "plugins", "limited", "agent.ts"),
   `
 export default {
-  command: (t) => ["/bin/sh", "-c", t.command[0]],
+  command: (t) => [${JSON.stringify(testShell)}, "-c", t.command[0]],
   read(stdout, code) {
     if (code === null) return {};
     return { error: "hit your limit", limitedUntil: stdout.trim() };
@@ -161,7 +164,7 @@ const job = (
     name: "甲",
     use: over.use ?? "command",
     access: "edit",
-    command: over.command ?? ["/bin/sh", "-c", "echo 好了"],
+    command: over.command ?? [testShell, "-c", "echo 好了"],
     timeout: over.timeout,
   },
   context: {
@@ -253,13 +256,13 @@ function gate(name: string) {
 
 test("a job runs in its rule's folder with the prompt and context file, and without the hub's secrets", async () => {
   const hub = fakeHub();
-  const script = `pwd > out.txt; printenv AGENT_AUTOLOOP_CONTEXT >> out.txt; printenv AGENT_AUTOLOOP_SECRET_X >> out.txt; printenv AGENT_AUTOLOOP_RUN >> out.txt; echo "$PROMPT_ARG" >> out.txt; cat "$AGENT_AUTOLOOP_CONTEXT" > ctx.txt; echo 改好了`;
-  const given = job({ command: ["/bin/sh", "-c", `PROMPT_ARG="$1"; ${script}`, "sh", "{prompt}"] });
+  const script = `(pwd -W 2>/dev/null || pwd) > out.txt; printenv AGENT_AUTOLOOP_CONTEXT >> out.txt; printenv AGENT_AUTOLOOP_SECRET_X >> out.txt; printenv AGENT_AUTOLOOP_RUN >> out.txt; echo "$PROMPT_ARG" >> out.txt; cat "$AGENT_AUTOLOOP_CONTEXT" > ctx.txt; echo 改好了`;
+  const given = job({ command: [testShell, "-c", `PROMPT_ARG="$1"; ${script}`, "sh", "{prompt}"] });
   hub.jobs.push(given);
   const w = worker(hub);
   await until(w, () => hub.results.length === 1);
   const lines = readFileSync(join(folder, "out.txt"), "utf8");
-  assert.ok(lines.includes(folder) || lines.includes(folder.replace("/private", "")));
+  assert.ok(lines.includes(folder.replaceAll("\\", "/")) || lines.includes(folder.replace("/private", "")));
   assert.match(lines, /context\.json/);
   assert.ok(!lines.includes("must-not-leak"));
   assert.match(lines, /按手册做。/);
@@ -271,8 +274,8 @@ test("a job runs in its rule's folder with the prompt and context file, and with
 
 test("a bad exit code, or no last message, is a failure saying why", async () => {
   const hub = fakeHub();
-  const bad = job({ command: ["/bin/sh", "-c", "echo boom >&2; exit 3"] });
-  const silent = job({ command: ["/bin/sh", "-c", "true"] });
+  const bad = job({ command: [testShell, "-c", "echo boom >&2; exit 3"] });
+  const silent = job({ command: [testShell, "-c", "true"] });
   hub.jobs.push(bad, silent);
   const w = worker(hub);
   await until(w, () => hub.results.length === 2);
@@ -289,8 +292,8 @@ test("a bad exit code, or no last message, is a failure saying why", async () =>
 
 test("a last message saying it couldn't, or that there was nothing to do, is what it says", async () => {
   const hub = fakeHub();
-  const couldnt = job({ command: ["/bin/sh", "-c", "echo 没跑成：连不上数据库"] });
-  const nothing = job({ command: ["/bin/sh", "-c", "echo 没事可做：已经恢复了"] });
+  const couldnt = job({ command: [testShell, "-c", "echo 没跑成：连不上数据库"] });
+  const nothing = job({ command: [testShell, "-c", "echo 没事可做：已经恢复了"] });
   hub.jobs.push(couldnt, nothing);
   const w = worker(hub);
   await until(w, () => hub.results.length === 2);
@@ -319,7 +322,7 @@ test("a result waits for the hub and goes once; one it refuses is dropped, and s
 test("a run still going after the worker restarts stays, and its result still comes", async () => {
   const hub = fakeHub();
   const { hold, open } = gate("restart");
-  hub.jobs.push(job({ command: ["/bin/sh", "-c", `${hold}; echo 慢慢做完了`] }));
+  hub.jobs.push(job({ command: [testShell, "-c", `${hold}; echo 慢慢做完了`] }));
   await worker(hub).tick();
   // A new worker, as after a restart: it has nothing in memory.
   const again = worker(hub);
@@ -333,12 +336,9 @@ test("a run still going after the worker restarts stays, and its result still co
 
 test("an exit file written during the process check still delivers the finished result", async () => {
   const hub = fakeHub();
-  const w = worker(hub);
   const given = job();
   const dir = join(home, "worker", "runs", `${given.run}-1`);
-  const bin = join(home, "race-bin");
   mkdirSync(dir, { recursive: true });
-  mkdirSync(bin, { recursive: true });
   writeFileSync(
     join(dir, "entry.json"),
     JSON.stringify({
@@ -353,22 +353,21 @@ test("an exit file written during the process check still delivers the finished 
       resume: null,
       repairs: 0,
       triedFresh: false,
-      pid: 999999,
+      pid: process.pid,
     }),
   );
   writeFileSync(join(dir, "stdout-1.log"), "在进程检查时做完了\n");
-  writeFileSync(join(bin, "ps"), `#!/bin/sh\nprintf 0 > '${join(dir, "exit-1")}'\n`, { mode: 0o755 });
-  const previous = process.env.PATH;
-  process.env.PATH = `${bin}:${previous}`;
-  try {
-    await w.tick();
-    assert.equal(hub.results[0].summary, "在进程检查时做完了");
-  } finally {
-    process.env.PATH = previous;
-  }
+  const w = worker(hub, {
+    inspectProcess: async () => {
+      writeFileSync(join(dir, "exit-1"), "0");
+      return "";
+    },
+  });
+  await w.tick();
+  assert.equal(hub.results[0].summary, "在进程检查时做完了");
 });
 
-test("the wrapper keeps its identity until the exit file is published", async () => {
+posixTest("the wrapper keeps its identity until the exit file is published", async () => {
   const bin = join(home, "slow-publish-bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "mv"), '#!/bin/sh\nsleep 0.2\nexec /bin/mv "$@"\n', { mode: 0o755 });
@@ -376,7 +375,7 @@ test("the wrapper keeps its identity until the exit file is published", async ()
   process.env.PATH = `${bin}:${previous}`;
   try {
     const hub = fakeHub();
-    hub.jobs.push(job({ command: ["echo", "发布后结束"] }));
+    hub.jobs.push(job({ command: [testShell, "-c", "echo 发布后结束"] }));
     await until(worker(hub), () => hub.results.length === 1);
     assert.equal(hub.results[0].outcome, "done", JSON.stringify(hub.results[0]));
     assert.equal(hub.results[0].summary, "发布后结束");
@@ -424,7 +423,7 @@ test("a missing folder or an agent with no adapter comes back failed without lau
 test("a run told to stop stops, with its children, and only then is it reported", async () => {
   const hub = fakeHub();
   const marker = join(folder, "child-alive");
-  hub.jobs.push(job({ command: ["/bin/sh", "-c", `(sleep 30; touch ${marker}) & wait`] }));
+  hub.jobs.push(job({ command: [testShell, "-c", `(sleep 30; touch "${marker}") & wait`] }));
   let clock = Date.now();
   const w = worker(hub, { now: () => clock });
   await w.tick();
@@ -442,7 +441,7 @@ test("a run told to stop stops, with its children, and only then is it reported"
   assert.ok(!existsSync(marker));
 });
 
-test("cancellation waits for a child ignoring SIGTERM, including after worker restart", async () => {
+posixTest("cancellation waits for a child ignoring SIGTERM, including after worker restart", async () => {
   const hub = fakeHub();
   let clock = Date.now();
   const ready = join(folder, "stubborn-ready");
@@ -484,7 +483,7 @@ test("cancellation waits for a child ignoring SIGTERM, including after worker re
 test("a run over its time is stopped and comes back failed", async () => {
   const hub = fakeHub();
   let clock = Date.now();
-  hub.jobs.push(job({ command: ["/bin/sh", "-c", "sleep 30"], timeout: 5 }));
+  hub.jobs.push(job({ command: [testShell, "-c", "sleep 30"], timeout: 5 }));
   const w = worker(hub, { now: () => clock });
   await w.tick();
   clock += 6 * 60_000;
@@ -501,8 +500,8 @@ test("no more than capacity at once; a claim stays until its job has arrived", a
   const hub = fakeHub();
   const { hold, open } = gate("capacity");
   hub.jobs.push(
-    job({ command: ["/bin/sh", "-c", `${hold}; echo 一`] }),
-    job({ command: ["/bin/sh", "-c", `${hold}; echo 二`] }),
+    job({ command: [testShell, "-c", `${hold}; echo 一`] }),
+    job({ command: [testShell, "-c", `${hold}; echo 二`] }),
     job(),
   );
   const w = worker(hub, { capacity: 2 });
@@ -673,7 +672,15 @@ test("a receipt that stays unreadable is given up on: the run ends on its first 
   // An agent with no session can't be asked: straight to giving up.
   const plain = fakeHub();
   plain.jobs.push(
-    job({ command: ["/bin/cat", said("plain-wrong", `好了\n${FENCE}agent-autoloop\n{ bad\n${FENCE}\n`)] }),
+    job({
+      command: [
+        testShell,
+        "-c",
+        'cat "$1"',
+        "sh",
+        said("plain-wrong", `好了\n${FENCE}agent-autoloop\n{ bad\n${FENCE}\n`),
+      ],
+    }),
   );
   const p = worker(plain);
   await until(p, () => plain.results.length === 1);
@@ -752,7 +759,7 @@ test("a turn that went on in its session and then broke stays there, and its pro
   vanished.jobs.push(lost.given);
   const v = worker(vanished);
   await until(v, () => existsSync(going));
-  process.kill(-(await v.entries())[0].pid!, "SIGKILL");
+  process.kill((windows ? 1 : -1) * (await v.entries())[0].pid!, "SIGKILL");
   await until(v, () => vanished.results.length === 1);
   expect(vanished, lost.launches, "没留下结果");
 });
@@ -818,7 +825,7 @@ test("the hub gone for ten minutes is told once, tried a few times if telling fa
   hub.down = true;
   let clock = Date.now();
   const told = join(folder, "told.txt");
-  const w = worker(hub, { now: () => clock, unreachable: ["/bin/sh", "-c", `echo "$0" >> ${told}`, "{text}"] });
+  const w = worker(hub, { now: () => clock, unreachable: [testShell, "-c", `echo "$0" >> "${told}"`, "{text}"] });
   await w.tick();
   clock += 9 * 60_000;
   await w.tick();
@@ -840,7 +847,7 @@ test("the hub gone for ten minutes is told once, tried a few times if telling fa
   const failing = fakeHub();
   failing.down = true;
   const attempts = join(folder, "attempts.txt");
-  const f = worker(failing, { now: () => clock, unreachable: ["/bin/sh", "-c", `echo x >> ${attempts}; exit 1`] });
+  const f = worker(failing, { now: () => clock, unreachable: [testShell, "-c", `echo x >> "${attempts}"; exit 1`] });
   await f.tick();
   clock += 11 * 60_000;
   for (let i = 0; i < 8; i++) await f.tick();
@@ -853,7 +860,7 @@ writeFileSync(
   join(home, "plugins", "printed", "agent.ts"),
   `
 export default {
-  command: (t) => ["/bin/sh", "-c", t.command[0]],
+  command: (t) => [${JSON.stringify(testShell)}, "-c", t.command[0]],
   read: (stdout, code) => (code === null || !stdout.trim() ? {} : { text: "好了", ...JSON.parse(stdout) }),
 };`,
 );
@@ -957,7 +964,7 @@ test("a plugin that can't read what it printed doesn't start a vanished run agai
   hub.jobs.push(job({ use: "unreadable", session: "the-old-one", command: [script] }));
   const w = worker(hub);
   await until(w, () => existsSync(going));
-  process.kill(-(await w.entries())[0].pid!, "SIGKILL");
+  process.kill((windows ? 1 : -1) * (await w.entries())[0].pid!, "SIGKILL");
   await until(w, () => hub.results.length === 1);
   assert.deepEqual([hub.results[0].outcome, hub.results[0].session], ["failed", "the-old-one"]);
   assert.match(hub.results[0].error, /读不懂/);
@@ -1028,7 +1035,7 @@ test("trouble with one run waits for the next round and holds up no other", asyn
     if (Date.now() > end) assert.fail("timed out waiting");
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  chmodSync(dir, 0o500);
+  if (!windows) chmodSync(dir, 0o500);
   try {
     const other = job();
     hub.jobs.push(other);
@@ -1042,7 +1049,7 @@ test("trouble with one run waits for the next round and holds up no other", asyn
       assert.equal(troubles().length, 1, "said once, however long it lasts");
     }
   } finally {
-    chmodSync(dir, 0o700);
+    if (!windows) chmodSync(dir, 0o700);
   }
   await until(w, () => Boolean(resultOf(hub, troubled)));
   assert.equal(resultOf(hub, troubled).outcome, "done");
@@ -1150,6 +1157,19 @@ const groupGoing = (pid: number) =>
       return Number(group) === pid && !state.startsWith("Z");
     });
 
+// Node on Windows keeps the pipe open after closeSync(1). A Python child can close just stdout and stay alive.
+const closedOutput = `
+import json, os, sys, time
+for line in sys.stdin.buffer:
+    request = json.loads(line)
+    if request["method"] == "session/prompt":
+        os.close(1)
+        time.sleep(30)
+        break
+    result = {"protocolVersion": 1} if request["method"] == "initialize" else {"sessionId": "agent-session"}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+`;
+
 const STUBBORN = "process.on('SIGTERM', () => {}); setTimeout(() => process.exit(0), 30_000);";
 for (const [what, script, why] of [
   [
@@ -1159,22 +1179,29 @@ for (const [what, script, why] of [
   ],
   [
     "left something holding its output",
-    `on['session/prompt'] = () => { spawn('sleep', ['30'], { stdio: 'inherit' }); process.exit(9); };`,
+    `on['session/prompt'] = () => { spawn(process.execPath, ['-e','setTimeout(()=>{},30000)'], { stdio: 'inherit' }); process.exit(9); };`,
     /退出：9/,
   ],
   ["closed its output and stayed", `${STUBBORN} on['session/prompt'] = () => closeSync(1);`, /关掉了输出/],
 ] as const) {
-  test(`over ACP, a failed turn whose agent ${what} is ended after a while, with the real reason`, async () => {
+  test(`over ACP, a failed turn whose agent ${what} is ended after a while, with the real reason`, async (t) => {
     const hub = fakeHub();
     let clock = Date.now();
-    const agent = acp(what.replaceAll(" ", "-"), script);
+    const closePipe = windows && what === "closed its output and stayed";
+    if (closePipe && spawnSync("python", ["-I", "-c", "pass"], { windowsHide: true, timeout: 5000 }).status !== 0)
+      return t.skip("Windows needs Python 3 to close stdout while the agent stays alive");
+    const command = closePipe ? ["python", "-I", "-c", closedOutput] : acp(what.replaceAll(" ", "-"), script).command;
     // A limit far off, by a clock that stands still until it's moved: it's what ends such a run if nothing else does.
-    hub.jobs.push(job({ use: "acp", command: agent.command, timeout: 180 }));
+    hub.jobs.push(job({ use: "acp", command, timeout: 180 }));
     const w = worker(hub, { now: () => clock });
-    await until(w, async () => Boolean((await w.entries())[0]?.finishedAt));
-    const pid = (await w.entries())[0].pid!;
     await w.tick();
-    assert.equal(hub.results.length, 0, "it gets a while to go by itself");
+    const pid = (await w.entries())[0].pid!;
+    // Windows terminates a child immediately on SIGTERM. Inherited pipes can still hold the bridge open.
+    await until(w, async () => (windows && hub.results.length > 0) || Boolean((await w.entries())[0]?.finishedAt));
+    if (!windows) {
+      await w.tick();
+      assert.equal(hub.results.length, 0, "it gets a while to go by itself");
+    }
     clock += 31_000;
     await until(
       w,
@@ -1184,6 +1211,7 @@ for (const [what, script, why] of [
     assert.equal(hub.results[0].outcome, "failed");
     assert.match(hub.results[0].error, why);
     assert.equal(hub.results[0].session, "agent-session");
-    assert.equal(groupGoing(pid), false, "and nothing of it is left");
+    if (windows) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    else assert.equal(groupGoing(pid), false, "and nothing of it is left");
   });
 }

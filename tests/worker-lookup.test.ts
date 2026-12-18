@@ -8,38 +8,31 @@
 // holds up the hub that shares its process, so the state, the stream and answers to cards stall while any run is going.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+const windows = process.platform === "win32";
 const scratch = mkdtempSync(join(tmpdir(), "agent-autoloop-worker-look-"));
 const home = join(scratch, "home");
 const project = join(scratch, "project");
-const bin = join(scratch, "bin");
 mkdirSync(home, { recursive: true });
 mkdirSync(project, { recursive: true });
-mkdirSync(bin, { recursive: true });
 process.env.AGENT_AUTOLOOP_HOME = home;
-process.env.SHELL = "/bin/sh";
-after(() => rmSync(scratch, { recursive: true, force: true }));
-const { createWorker } = await import("../worker/worker.ts");
-
-/** Put a ps in front of the real one that answers the question the way a gone process does. */
-function psSaysGone() {
-  writeFileSync(join(bin, "ps"), `#!/bin/sh\nexit 1\n`, { mode: 0o755 });
-  chmodSync(join(bin, "ps"), 0o755);
+if (!windows) {
+  process.env.SHELL = "/bin/sh";
+  // Group checks call ps directly. Exercise the process.kill fallback.
+  const bin = join(scratch, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "ps"), "#!/bin/sh\nexit 126\n", { mode: 0o755 });
   process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
 }
+after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
+const { createWorker } = await import("../worker/worker.ts");
 
-/**
- * Put a ps in front of the real one that fails the way one that cannot run does. A file without the execute bit would
- * not do: the lookup skips it and finds the real ps further along PATH, so outside a sandbox the test would check nothing.
- */
-function psCannotRun() {
-  writeFileSync(join(bin, "ps"), `#!/bin/sh\nexit 126\n`, { mode: 0o755 });
-  chmodSync(join(bin, "ps"), 0o755);
-  process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
+async function unavailable(): Promise<string> {
+  throw new Error("process inspection unavailable");
 }
 
 function workerThatReports(results: any[], job: any, now: () => number = Date.now) {
@@ -48,6 +41,7 @@ function workerThatReports(results: any[], job: any, now: () => number = Date.no
     name: "test",
     wait: 0,
     now,
+    inspectProcess: unavailable,
     hub: {
       work: async () => {
         const next = claimed ? null : job;
@@ -78,31 +72,31 @@ function jobFor(run: number, seconds: number, timeout?: number) {
       use: "command",
       access: "edit",
       timeout,
-      command: ["/bin/sh", "-c", `sleep ${seconds}`],
+      command: [process.execPath, "-e", `setTimeout(() => {}, ${seconds * 1000})`],
     },
     context: { events: [], answers: [], timers: [], waiting: [], open: [], decided: [] },
   };
 }
 
 test("looking at a run's process holds up nothing else in the process", async () => {
-  writeFileSync(join(bin, "ps"), `#!/bin/sh\nsleep 0.5\nexit 1\n`, { mode: 0o755 });
-  chmodSync(join(bin, "ps"), 0o755);
-  process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
   const results: any[] = [];
-  const worker = workerThatReports(results, jobFor(18, 2));
-  await worker.tick();
+  const worker = idleWorker(results, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return "";
+  });
+  const clean = savedRun(18, process.pid, { stopping: undefined });
   let beats = 0;
   const beat = setInterval(() => beats++, 20);
   try {
     await worker.tick();
   } finally {
     clearInterval(beat);
+    clean();
   }
   assert.ok(beats >= 10, `the process was held up while it looked: ${beats} beats in half a second`);
 });
 
 test("a run whose process is gone is reported as finished", async () => {
-  psSaysGone();
   const results: any[] = [];
   const worker = workerThatReports(results, jobFor(12, 0));
   for (let i = 0; i < 100 && !results.length; i++) {
@@ -114,21 +108,20 @@ test("a run whose process is gone is reported as finished", async () => {
 
 test("a run that is gone with no exit, and a group that can't be looked at, is reported without waiting", async () => {
   // Still really going, so there's no exit file whatever the machine's speed: only the lookup says it's gone.
-  psSaysGone();
   const results: any[] = [];
-  const worker = workerThatReports(results, jobFor(16, 1));
-  for (let i = 0; i < 100 && !results.length; i++) {
-    await worker.tick();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+  const clean = savedRun(16, process.pid, { stopping: undefined });
+  try {
+    await idleWorker(results, async () => "").tick();
+  } finally {
+    clean();
   }
   assert.equal(results.length, 1, "it was held back");
 });
 
 test("a run that failed, and a group that can't be looked at, is reported without waiting", async () => {
-  psCannotRun();
   const results: any[] = [];
   const job = jobFor(17, 0);
-  job.agent.command = ["/bin/sh", "-c", "echo boom >&2; exit 3"];
+  job.agent.command = [process.execPath, "-e", "console.error('boom'); process.exitCode = 3"];
   const worker = workerThatReports(results, job);
   for (let i = 0; i < 100 && !results.length; i++) {
     await worker.tick();
@@ -139,19 +132,20 @@ test("a run that failed, and a group that can't be looked at, is reported withou
 });
 
 test("a run that cannot be looked up is not reported as finished", async () => {
-  psCannotRun();
   const results: any[] = [];
-  const worker = workerThatReports(results, jobFor(11, 30));
-  for (let i = 0; i < 60 && !results.length; i++) {
-    await worker.tick();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+  const group = ownGroup();
+  const clean = savedRun(11, group.pid, { stopping: undefined });
+  try {
+    await idleWorker(results).tick();
+    assert.equal(results.length, 0, "the run was reported before it finished");
+  } finally {
+    group.kill();
+    await group.gone;
+    clean();
   }
-  assert.equal(results.length, 0, "the run was reported before it finished");
-  process.kill(-JSON.parse(readFileSync(join(home, "worker", "runs", "11-1", "entry.json"), "utf8")).pid, "SIGKILL");
 });
 
 test("a stuck run that cannot be looked up still times out and is reported", async () => {
-  psCannotRun();
   const results: any[] = [];
   let moment = Date.now();
   const worker = workerThatReports(results, jobFor(15, 30, 1), () => moment);
@@ -166,10 +160,11 @@ test("a stuck run that cannot be looked up still times out and is reported", asy
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   assert.equal(results.length, 1, "the timed-out run was never reported");
+  assert.equal(results[0].outcome, "failed");
+  assert.match(results[0].error, /超过 1 分钟还没结束/);
 });
 
 test("a run that cannot be looked up is reported once its exit file shows up", async () => {
-  psCannotRun();
   const results: any[] = [];
   const worker = workerThatReports(results, jobFor(14, 0));
   for (let i = 0; i < 100 && !results.length; i++) {
@@ -183,23 +178,27 @@ const runs = join(home, "worker", "runs");
 
 /** A child in a process group of its own, the way a run's shell is started. */
 function ownGroup() {
-  const child = spawn("/bin/sh", ["-c", "sleep 30"], { detached: true, stdio: "ignore" });
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], {
+    windowsHide: true,
+    detached: !windows,
+    stdio: "ignore",
+  });
   const gone = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-  child.unref();
+
   const pid = child.pid!;
   return {
     pid,
     gone,
     kill: () => {
       try {
-        process.kill(-pid, "SIGKILL");
+        process.kill(windows ? pid : -pid, "SIGKILL");
       } catch {}
     },
   };
 }
 
-/** A run that was already stopped, so that only confirming its group gone is left to do. */
-function stoppedRun(run: number, pid: number, how: object = { why: "cancel" }) {
+/** A recovered run, by default waiting for confirmation that its group is gone. */
+function savedRun(run: number, pid: number, how: object = { why: "cancel" }) {
   const dir = join(runs, `${run}-1`);
   mkdirSync(dir, { recursive: true });
   const entry = {
@@ -224,10 +223,11 @@ function stoppedRun(run: number, pid: number, how: object = { why: "cancel" }) {
 }
 
 /** Claims nothing: these tests are about runs that are already in hand. */
-function idleWorker(results: any[]) {
+function idleWorker(results: any[], inspectProcess = unavailable) {
   return createWorker({
     name: "test",
     wait: 0,
+    inspectProcess,
     hub: {
       work: async () => ({ job: null, cancel: [] }),
       started: async () => ({}),
@@ -240,9 +240,8 @@ function idleWorker(results: any[]) {
 }
 
 test("a stopped run whose group can't be seen is reported as failed, never as cancelled", async () => {
-  psCannotRun();
   const group = ownGroup();
-  const clean = stoppedRun(18, group.pid);
+  const clean = savedRun(18, group.pid);
   const results: any[] = [];
   const originalKill = process.kill;
   try {
@@ -270,11 +269,10 @@ test("a stopped run whose group can't be seen is reported as failed, never as ca
 });
 
 test("a stopped run whose group is gone is cancelled even when ps can't run", async () => {
-  psCannotRun();
   const group = ownGroup();
   group.kill();
   await group.gone;
-  const clean = stoppedRun(19, group.pid);
+  const clean = savedRun(19, group.pid);
   const results: any[] = [];
   try {
     await idleWorker(results).tick();
@@ -285,11 +283,10 @@ test("a stopped run whose group is gone is cancelled even when ps can't run", as
 });
 
 test("a stopped run whose group is still there is not handed in until it has gone", async () => {
-  psCannotRun();
   const group = ownGroup();
-  const clean = stoppedRun(20, group.pid);
+  const clean = savedRun(20, group.pid);
   const results: any[] = [];
-  const worker = idleWorker(results);
+  const worker = idleWorker(results, async () => "node agent-autoloop-run:20:1:1");
   try {
     await worker.tick();
     assert.equal(results.length, 0, "reported before the group was seen gone");
@@ -303,9 +300,8 @@ test("a stopped run whose group is still there is not handed in until it has gon
 });
 
 test("a run stopped because its turn was over keeps its answer when its group can't be seen", async () => {
-  psCannotRun();
   const group = ownGroup();
-  const clean = stoppedRun(21, group.pid, { why: "finished", finishedAt: Date.now() - 30_000 });
+  const clean = savedRun(21, group.pid, { why: "finished", finishedAt: Date.now() - 30_000 });
   writeFileSync(join(runs, "21-1", "stdout-1.log"), "做完了");
   const results: any[] = [];
   const originalKill = process.kill;
@@ -330,9 +326,8 @@ test("a run stopped because its turn was over keeps its answer when its group ca
 });
 
 test("a timed-out run whose group can't be seen doesn't say it was stopped", async () => {
-  psCannotRun();
   const group = ownGroup();
-  const clean = stoppedRun(22, group.pid, { why: "timeout" });
+  const clean = savedRun(22, group.pid, { why: "timeout" });
   const results: any[] = [];
   const originalKill = process.kill;
   try {
@@ -357,11 +352,10 @@ test("a timed-out run whose group can't be seen doesn't say it was stopped", asy
 });
 
 test("a timed-out run whose group is seen gone still says it was stopped", async () => {
-  psCannotRun();
   const group = ownGroup();
   group.kill();
   await group.gone;
-  const clean = stoppedRun(23, group.pid, { why: "timeout" });
+  const clean = savedRun(23, group.pid, { why: "timeout" });
   const results: any[] = [];
   try {
     await idleWorker(results).tick();

@@ -31,7 +31,8 @@ exec /bin/sh -c "$2"
 `,
   { mode: 0o755 },
 );
-const fish = spawnSync("/bin/sh", ["-c", "command -v fish"], { encoding: "utf8" }).stdout.trim();
+const windows = process.platform === "win32";
+const fish = windows ? "" : spawnSync("/bin/sh", ["-c", "command -v fish"], { encoding: "utf8" }).stdout?.trim();
 
 const argument = `it's \\ "quoted" $HOME $(touch argv-injected)\nsecond line`;
 const waiting: any[] = [];
@@ -58,7 +59,15 @@ async function runUnder(shell: string, run: number) {
     session: null,
     askFirst: [],
     rule: { name: "login shell", cwd: project, prompt: "Read the input." },
-    agent: { id: "a", name: "Agent", use: "command", access: "edit", command: ["/usr/bin/printf", "%s", argument] },
+    agent: {
+      id: "a",
+      name: "Agent",
+      use: "command",
+      access: "edit",
+      command: windows
+        ? [process.execPath, "-e", "process.stdout.write(process.argv[1])", argument]
+        : ["/usr/bin/printf", "%s", argument],
+    },
     context: { events: [], answers: [], timers: [], waiting: [], open: [], decided: [] },
   });
   for (let i = 0; i < 250 && !results.has(run); i++) {
@@ -72,6 +81,11 @@ async function runUnder(shell: string, run: number) {
   assert.ok(!existsSync(join(project, "argv-injected")), "an argument executed a command");
 }
 
-test("an agent starts under a login shell without POSIX syntax", () => runUnder(standIn, 1));
+test(
+  windows
+    ? "Windows preserves arguments with a non-executable SHELL"
+    : "an agent starts under a login shell without POSIX syntax",
+  () => runUnder(standIn, 1),
+);
 
 test("an agent starts under a real fish", { skip: !fish && "fish isn't installed" }, () => runUnder(fish, 2));
