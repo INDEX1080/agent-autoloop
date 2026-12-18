@@ -49,10 +49,13 @@ Move-Item -Force "$Output.tmp" $Output
     $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
     $action = New-ScheduledTaskAction -Execute ${psQuote(POWERSHELL)} -Argument ${psQuote(`-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${probe}" "${output}"`)}
     Register-ScheduledTask -TaskName ${psQuote(name)} -Action $action -Principal (New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited) -Force | Out-Null
-    Start-ScheduledTask -TaskName ${psQuote(name)}
-    $end = (Get-Date).AddSeconds(30)
-    while (!(Test-Path ${psQuote(output)}) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 200 }
-    Unregister-ScheduledTask -TaskName ${psQuote(name)} -Confirm:$false
+    try {
+      Start-ScheduledTask -TaskName ${psQuote(name)}
+      $end = (Get-Date).AddSeconds(30)
+      while (!(Test-Path ${psQuote(output)}) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 200 }
+    } finally {
+      Unregister-ScheduledTask -TaskName ${psQuote(name)} -Confirm:$false
+    }
   `);
   return readFileSync(output, "utf8").split(/\r?\n/).filter(Boolean);
 }

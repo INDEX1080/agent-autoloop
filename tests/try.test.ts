@@ -2,12 +2,14 @@
 // not said at all so it looks as if nothing is going on; a failure of a run that was already waiting isn't reported; a
 // question still open from before is missed because no new card comes for it, so try waits out its five minutes. A run
 // that is queued but has never been tried is announced as one that failed before, with a retry time that isn't coming.
+import { desktopFixture, testShell } from "./test-shell.ts";
+import { rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { attemptsOf, newFailure, waitingRetry } from "../cli/try.ts";
 
@@ -47,7 +49,7 @@ async function install(t: { after: (done: () => unknown) => void }, agent: strin
     ...process.env,
     AGENT_AUTOLOOP_HOME: home,
     DISPLAY: ":99",
-    PATH: `${standIns}:${process.env.PATH}`,
+    PATH: [standIns, process.env.PATH].join(delimiter),
     SHELL: "/bin/sh",
   };
   delete env.AGENT_AUTOLOOP_RULES;
@@ -56,15 +58,15 @@ async function install(t: { after: (done: () => unknown) => void }, agent: strin
   const port = await freePort();
   const init = spawnSync(
     process.execPath,
-    [...program, "init", "--no-service", "--command", script, "--port", String(port)],
+    [...program, "init", "--no-service", "--command", `"${testShell}" "${script}"`, "--port", String(port)],
     { env, encoding: "utf8", timeout: 30_000 },
   );
   assert.equal(init.status, 0, init.stderr);
-  const up = spawn(process.execPath, [...program, "up"], { env, stdio: "ignore" });
+  const up = spawn(process.execPath, [...desktopFixture(home), ...program, "up"], { env, stdio: "ignore" });
   t.after(async () => {
     up.kill("SIGTERM");
     await new Promise((resolve) => up.once("exit", resolve));
-    rmSync(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   });
   const { url } = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
   for (let i = 0; i < 100; i++) {

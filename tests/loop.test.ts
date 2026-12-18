@@ -5,6 +5,9 @@
 // wake the thread; the result isn't recorded; `try` hangs for an answer when nobody's at a terminal, as when an Agent runs it;
 // the user's Agents aren't told how to set it up, or something of the user's own is overwritten doing so, or a test install does it;
 // the question doesn't show on the desktop, shows again once answered, or a test run puts up a real notification.
+import { desktopFixture, testShell } from "./test-shell.ts";
+import { powershell, psQuote } from "../host/command.ts";
+import { rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -21,7 +24,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { after, test } from "node:test";
 
 const home = mkdtempSync(join(tmpdir(), "agent-autoloop-loop-"));
@@ -41,7 +44,7 @@ const env: NodeJS.ProcessEnv = {
   ...process.env,
   AGENT_AUTOLOOP_HOME: home,
   DISPLAY: ":99",
-  PATH: `${notifiers}:${process.env.PATH}`,
+  PATH: [notifiers, process.env.PATH].join(delimiter),
 };
 delete env.AGENT_AUTOLOOP_RULES;
 delete env.AGENT_AUTOLOOP_PUBLIC_URL;
@@ -97,14 +100,16 @@ after(async () => {
     up.kill("SIGTERM");
     await new Promise((resolve) => up!.once("exit", resolve));
   }
-  rmSync(home, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true, maxRetries: 5 });
 });
 
 test("one machine, one command: an event, a question, an answer, the work done", async () => {
   const port = await freePort();
-  const done = cli("init", "--no-service", "--command", script, "--port", String(port));
+  const done = cli("init", "--no-service", "--command", `"${testShell}" "${script}"`, "--port", String(port));
   assert.equal(done.status, 0, done.stderr);
-  assert.equal(statSync(join(home, "config.json")).mode & 0o777, 0o600, "its keys are private");
+  if (process.platform === "win32")
+    assert.equal(powershell(`[IO.Directory]::GetAccessControl(${psQuote(home)}).AreAccessRulesProtected`), "True");
+  else assert.equal(statSync(join(home, "config.json")).mode & 0o777, 0o600, "its keys are private");
   assert.equal(cli("init", "--no-service").status, 1, "a second init doesn't overwrite the first");
   assert.equal(cli("check").status, 0);
   // Point the starter rule at something this test owns.
@@ -114,7 +119,10 @@ test("one machine, one command: an event, a question, an answer, the work done",
   rules.rules[0].when.types = ["hello.*", "try.*"];
   writeFileSync(join(home, "rules.json"), JSON.stringify(rules));
 
-  up = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", bin, "up"], { env, stdio: "ignore" });
+  up = spawn(process.execPath, [...desktopFixture(home), "--disable-warning=ExperimentalWarning", bin, "up"], {
+    env,
+    stdio: "ignore",
+  });
   const url = `http://127.0.0.1:${port}`;
   // `cli` holds up this process, so a connection kept open can time out at the hub unnoticed, and the next request on it
   // is reset. Each request gets its own.
@@ -216,7 +224,7 @@ test("the user's Agents are shown how to set it up, when this is the install in 
   delete usual.AGENT_AUTOLOOP_HOME;
   const done = spawnSync(
     process.execPath,
-    ["--disable-warning=ExperimentalWarning", bin, "init", "--no-service", "--command", "true"],
+    ["--disable-warning=ExperimentalWarning", bin, "init", "--no-service", "--command", `"${process.execPath}"`],
     { env: usual, encoding: "utf8", timeout: 30_000 },
   );
   assert.equal(done.status, 0, done.stderr);

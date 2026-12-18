@@ -1,7 +1,8 @@
 // Failure modes: characters in the install path execute as shell source, command arguments are re-parsed,
 // or the worker cannot recover the result from a directory containing quotes and command substitutions.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -12,7 +13,7 @@ const project = join(scratch, "project");
 mkdirSync(project);
 process.env.AGENT_AUTOLOOP_HOME = home;
 process.env.SHELL = "/bin/sh";
-after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
+after(() => rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 const { createWorker } = await import("../worker/worker.ts");
 
 test("install paths and command arguments stay literal through the worker wrapper", async () => {

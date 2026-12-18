@@ -202,7 +202,7 @@ The kernel has zero runtime dependencies. It reads no clock, uses no randomness,
 
 ### Check it yourself
 
-On Windows use `npm run test:windows` and `node scripts/install-smoke-windows.ts`. These run the common behavior tests and native process/install checks; Unix shell fixtures remain on Linux/macOS.
+On Windows, run `npm run test:windows` and `node scripts/install-smoke-windows.ts` for native checks. Running `npm run test:quick` or `npm test` on Windows also requires Git for Windows and `jq` on PATH. The ACP closed-output test needs Python 3. Outside CI, the login service integration test creates temporary Windows scheduled tasks. Let the test finish so it can remove them.
 
 Run these from `~/.agent-autoloop/app`:
 

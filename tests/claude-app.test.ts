@@ -17,6 +17,8 @@ test("the app's own files beside its versions are skipped", () => {
   writeFileSync(join(root, "auto-update-state.json"), "{}");
   writeFileSync(join(root, "auto-update-candidate.json"), "{}");
   const usual = process.env.HOME;
+  const profile = process.env.USERPROFILE;
+  process.env.USERPROFILE = home;
   process.env.HOME = home;
   try {
     assert.deepEqual(inTheApp(), [
@@ -25,5 +27,7 @@ test("the app's own files beside its versions are skipped", () => {
     ]);
   } finally {
     process.env.HOME = usual;
+    if (profile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = profile;
   }
 });

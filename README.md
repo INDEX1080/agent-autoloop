@@ -200,7 +200,7 @@ OpenClaw 的 `agent exec` 每次默认最多跑 600 秒，到点就算失败；�
 
 ### 自己跑一遍
 
-Windows 用 `npm run test:windows` 和 `node scripts/install-smoke-windows.ts`，运行共用行为测试与原生进程、安装检查；Unix shell 测试仍在 Linux/macOS 上跑。
+Windows 原生检查使用 `npm run test:windows` 和 `node scripts/install-smoke-windows.ts`。在 Windows 上运行 `npm run test:quick` 或 `npm test` 还需要 Git for Windows 和 PATH 中的 `jq`。ACP 关闭输出的用例需要 Python 3。非 CI 环境下，登录服务集成测试会创建并清理临时 Windows 计划任务，请等测试结束。
 
 在程序目录 `~/.agent-autoloop/app` 下运行：
 

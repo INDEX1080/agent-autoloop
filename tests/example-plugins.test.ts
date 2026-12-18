@@ -7,6 +7,8 @@
 // doesn't run as written; add takes a repository whose name can't be a plugin name without saying which name it worked out
 // and turned down; a clone that fails after making its destination leaves half a plugin behind, so retrying cannot install it;
 // adding a plugin that is already installed clones it again and fails without saying why.
+import { testShell, shellPath } from "./test-shell.ts";
+import { rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
@@ -18,13 +20,12 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { after, test } from "node:test";
 import helloAgent from "../examples/plugins/hello-agent/agent.ts";
 import helloChannel from "../examples/plugins/hello-channel/channel.ts";
@@ -40,7 +41,7 @@ assert.ok(adapter && channel);
 const ROOT = join(import.meta.dirname, "..");
 const CLI = join(ROOT, "bin", "agent-autoloop.ts");
 const scratch = mkdtempSync(join(tmpdir(), "agent-autoloop-example-plugins-"));
-after(() => rmSync(scratch, { recursive: true, force: true }));
+after(() => rm(scratch, { recursive: true, force: true, maxRetries: 5 }));
 
 const cleanEnv = () =>
   Object.fromEntries(
@@ -347,29 +348,44 @@ test("agent-autoloop add from a git repository, then all three run through a rea
 
 /** A block of the tutorial, run the way a reader would paste it: on this checkout, on a free port, with the real CLI. */
 async function runBlock(heading: string, oldPort: number) {
-  const tutorial = readFileSync(join(ROOT, "docs", "plugins.md"), "utf8");
+  const tutorial = readFileSync(join(ROOT, "docs", "plugins.md"), "utf8").replaceAll("\r\n", "\n");
   const block = new RegExp(`## ${heading}[\\s\\S]*?\`\`\`bash\\n([\\s\\S]*?)\`\`\``).exec(tutorial)?.[1];
   assert.ok(block, `docs/plugins.md 里“${heading}”下面要有一段命令`);
   const dir = mkdtempSync(join(scratch, "block-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
   const shim = join(bin, "agent-autoloop");
-  writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" --disable-warning=ExperimentalWarning "${CLI}" "$@"\n`);
+  writeFileSync(
+    shim,
+    `#!/bin/sh\nexec "${shellPath(process.execPath)}" --disable-warning=ExperimentalWarning "${shellPath(CLI)}" "$@"\n`,
+  );
   chmodSync(shim, 0o755);
   const port = await freePort();
   const script = block.replaceAll("~/.agent-autoloop/app", ROOT).replaceAll(String(oldPort), String(port));
-  const child = spawn("sh", ["-c", script], {
+  const child = spawn(testShell, ["-c", script], {
     cwd: ROOT,
-    detached: true,
-    env: { ...cleanEnv(), PATH: `${bin}:${process.env.PATH}`, SHELL: "/bin/sh", TMPDIR: dir },
+    detached: process.platform !== "win32",
+    windowsHide: true,
+    env: { ...cleanEnv(), PATH: [bin, process.env.PATH].join(delimiter), SHELL: "/bin/sh", TMPDIR: dir },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let out = "";
   child.stdout.on("data", (chunk) => (out += chunk));
   child.stderr.on("data", (chunk) => (out += chunk));
   // The block starts a hub of its own in the background: if it never gets as far as stopping it, the group goes.
-  const limit = setTimeout(() => process.kill(-child.pid!, "SIGKILL"), 60_000);
-  const code = await new Promise((resolve) => child.once("close", resolve));
+  const limit = setTimeout(() => {
+    if (!child.pid || child.exitCode !== null) return;
+    if (process.platform === "win32")
+      spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { windowsHide: true });
+    else process.kill(-child.pid, "SIGKILL");
+  }, 60_000);
+  const code = await new Promise((resolve) => {
+    child.once("error", (error) => {
+      out += error.message;
+      resolve(null);
+    });
+    child.once("close", resolve);
+  });
   clearTimeout(limit);
   return { code, out };
 }

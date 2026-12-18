@@ -232,30 +232,26 @@ test("without a graphical session it quietly skips notification and keeps consum
   assert.deepEqual(logged, []);
 });
 
-test(
-  "a graphical session that appears later receives the next notification",
-  { skip: process.platform === "win32" },
-  async () => {
-    const fake = standIns();
-    const ready = join(dir, "desktop-ready");
-    if (process.platform === "darwin") {
-      writeFileSync(join(process.env.PATH!, "launchctl"), `#!/bin/sh\ntest -e "${ready}"\n`, { mode: 0o755 });
-    } else {
-      delete process.env.DISPLAY;
-      delete process.env.WAYLAND_DISPLAY;
-    }
-    const { reports } = await deliver([base, { ...base, id: 6 }], (index) => {
-      if (index !== 1) return;
-      if (process.platform === "darwin") writeFileSync(ready, "");
-      else process.env.DISPLAY = ":99";
-    });
-    assert.equal(fake.calls().length, 1);
-    assert.deepEqual(reports, [
-      ["delivered", 5, 1, "skipped-5"],
-      ["delivered", 6, 1, "shown-6"],
-    ]);
-  },
-);
+test("a graphical session that appears later receives the next notification", async () => {
+  const fake = standIns();
+  const ready = join(dir, "desktop-ready");
+  if (process.platform === "darwin") {
+    writeFileSync(join(process.env.PATH!, "launchctl"), `#!/bin/sh\ntest -e "${ready}"\n`, { mode: 0o755 });
+  } else {
+    delete process.env.DISPLAY;
+    delete process.env.WAYLAND_DISPLAY;
+  }
+  const { reports } = await deliver([base, { ...base, id: 6 }], (index) => {
+    if (index !== 1) return;
+    if (process.platform === "darwin") writeFileSync(ready, "");
+    else process.env.DISPLAY = ":99";
+  });
+  assert.equal(fake.calls().length, 1);
+  assert.deepEqual(reports, [
+    ["delivered", 5, 1, "skipped-5"],
+    ["delivered", 6, 1, "shown-6"],
+  ]);
+});
 
 test("a notifier that fails is reported as not sent", async () => {
   standIns("exit 1");

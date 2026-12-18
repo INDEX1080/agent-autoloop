@@ -1,13 +1,15 @@
 // Who holds up.pid. Failure cases: the number left behind is this very process's own (always so for pid 1 in a container, and
 // possible after any restart), so it says it's already running and can't start until someone deletes the file; a second one
 // starts beside one that really is running.
+import { pathToFileURL } from "node:url";
+import { rm } from "node:fs/promises";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 
 const bin = join(import.meta.dirname, "..", "bin", "agent-autoloop.ts");
@@ -35,7 +37,7 @@ test("a number left in up.pid that is now its own doesn't stop it starting; a se
     ...process.env,
     AGENT_AUTOLOOP_HOME: home,
     DISPLAY: ":99",
-    PATH: `${standIns}:${process.env.PATH}`,
+    PATH: [standIns, process.env.PATH].join(delimiter),
     SHELL: "/bin/sh",
   };
   delete env.AGENT_AUTOLOOP_RULES;
@@ -43,19 +45,24 @@ test("a number left in up.pid that is now its own doesn't stop it starting; a se
   const port = await freePort();
   const init = spawnSync(
     process.execPath,
-    [...program, "init", "--no-service", "--command", "true {prompt}", "--port", String(port)],
+    [...program, "init", "--no-service", "--command", `"${process.execPath}" {prompt}`, "--port", String(port)],
     { env, encoding: "utf8", timeout: 30_000 },
   );
   assert.equal(init.status, 0, init.stderr);
 
-  // exec keeps the shell's number, so the file names the process that's about to read it, as a restart that drew it would.
-  const wrote = 'printf %s "$$" > "$AGENT_AUTOLOOP_HOME/up.pid"; exec "$@"';
-  const up = spawn("/bin/sh", ["-c", wrote, "sh", process.execPath, ...program, "up"], { env, stdio: "ignore" });
+  // Seed the stale pid in the process that will claim it, including on Windows.
+  const seed = join(home, "seed.cjs");
+  writeFileSync(seed, `require("node:fs").writeFileSync(${JSON.stringify(join(home, "up.pid"))},String(process.pid));`);
+  const up = spawn(process.execPath, ["--require", seed, ...program, "up"], {
+    env,
+    stdio: "ignore",
+    windowsHide: true,
+  });
   const ended = new Promise((resolve) => up.once("exit", resolve));
   t.after(async () => {
     up.kill("SIGTERM");
     await ended;
-    rmSync(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   });
 
   const { url } = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
@@ -120,7 +127,7 @@ syncBuiltinESMExports();
     };
     delete env.AGENT_AUTOLOOP_RUN;
     delete env.AGENT_AUTOLOOP_CONTEXT;
-    const child = spawn(process.execPath, ["--import", preload, ...program, "up"], {
+    const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, ...program, "up"], {
       env,
       stdio: ["ignore", "ignore", "pipe"],
     });
@@ -140,7 +147,7 @@ syncBuiltinESMExports();
           }),
       ),
     );
-    rmSync(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   });
 
   for (let tries = 0; tries < 100 && readdirSync(barrier).length < participants; tries++) await wait(100);
@@ -178,7 +185,7 @@ test("a claim on a stale up.pid left by a crash, its number now another process'
   t.after(async () => {
     up.kill("SIGKILL");
     await ended;
-    rmSync(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   });
 
   let held = "";

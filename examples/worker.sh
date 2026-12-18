@@ -11,7 +11,7 @@ while :; do
     token=$(printf '%s' "$job" | jq -r '.token')
     curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d '{}' "$AGENT_AUTOLOOP_URL/v1/runs/$run/started" >/dev/null
     receipt=${AGENT_AUTOLOOP_RECEIPT:-'{"outcome":"done","summary":"处理完成"}'}
-    curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d "$receipt" "$AGENT_AUTOLOOP_URL/v1/runs/$run/result"
+    printf '%s' "$receipt" | curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' --data-binary @- "$AGENT_AUTOLOOP_URL/v1/runs/$run/result"
     claim="curl-$$-$run"
   fi
   [ "${AGENT_AUTOLOOP_ONCE:-0}" != 1 ] || break

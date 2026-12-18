@@ -2,7 +2,8 @@
 // that shell doesn't parse there, or making it parse lets the install path or an argument run as shell source.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -17,7 +18,7 @@ process.env.HOME = scratch;
 process.env.USERPROFILE = scratch;
 process.env.XDG_CONFIG_HOME = join(scratch, "config");
 // Windows can briefly hold the run directory after the supervisor publishes its exit.
-after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
+after(() => rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 const { createWorker } = await import("../worker/worker.ts");
 
 // CI has no fish, so this keeps the two things about it that matter: no $0 or $@, and no arguments reach the command.

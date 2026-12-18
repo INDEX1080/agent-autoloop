@@ -1,4 +1,4 @@
-// The smallest Agent plugin. `printf` stands in for a command-line Agent so this runs with no model and no account: put your
+// The smallest Agent plugin. `node -e` stands in for a command-line Agent so this runs with no model and no account: put your
 // CLI's print mode in its place, and read what that CLI really prints.
 // In rules.json: "agents": { "hello": { "name": "Hello", "worker": "mac-mini", "use": "hello-agent" } }
 type Turn = { prompt: string; session: string; resume: string | null; access: "read" | "edit" | "full" };
@@ -10,7 +10,13 @@ export default {
     const text = `收到了 ${turn.prompt.length} 字的提示词，权限 ${turn.access}。这是 hello-agent，什么也没做。`;
     // One line when it takes the prompt and one when it's done: the two things `read` below goes by. A program whose only
     // line comes at the end can't say whether it got going, and one that broke is then run again in a new session.
-    return ["printf", "%s\n%s\n", JSON.stringify({ session, started: true }), JSON.stringify({ session, text })];
+    return [
+      process.execPath,
+      "-e",
+      "for (const line of process.argv.slice(1)) console.log(line)",
+      JSON.stringify({ session, started: true }),
+      JSON.stringify({ session, text }),
+    ];
   },
   // Called while it runs too, with code null. A throw here counts the turn as not having got through, so anything it can't read is an error it returns.
   // Once your CLI has taken the prompt, return started: true every time, even after it fails: a turn that broke then is

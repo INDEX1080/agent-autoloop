@@ -16,8 +16,14 @@ import { after, test } from "node:test";
 type Adapter = import("../worker/agents.ts").Adapter;
 
 const scratch = mkdtempSync(join(tmpdir(), "agent-autoloop-dsh-"));
-const usual = { SHELL: process.env.SHELL, HOME: process.env.HOME };
-const program = join(scratch, "dsh");
+const windows = process.platform === "win32";
+const usual = {
+  PATH: process.env.PATH,
+  USERPROFILE: process.env.USERPROFILE,
+  SHELL: process.env.SHELL,
+  HOME: process.env.HOME,
+};
+const program = join(scratch, windows ? "dsh.cmd" : "dsh");
 const shell = join(scratch, "shell");
 writeFileSync(
   program,
@@ -31,6 +37,19 @@ echo "  --json"
 );
 // What a login shell prints for `command -v dsh`; an empty DSH_TEST_PROGRAM stands in for dsh not being there.
 writeFileSync(shell, '#!/bin/sh\nprintf "%s\\n" "$DSH_TEST_PROGRAM"\n', { mode: 0o755 });
+if (windows) {
+  process.env.PATH = scratch;
+  process.env.USERPROFILE = scratch;
+  writeFileSync(program, '@node "%~dp0\\dsh.cjs" %*');
+  writeFileSync(
+    join(scratch, "dsh.cjs"),
+    `
+if(!process.env.DSH_TEST_USABLE || process.argv.slice(2).join(" ")!=="headless --help")process.exit(1);
+console.log("--json");
+if(process.env.DSH_TEST_USABLE!=="old")console.log("--approval-policy <policy>");
+`,
+  );
+}
 process.env.SHELL = shell;
 process.env.HOME = scratch;
 process.env.DSH_TEST_PROGRAM = program;
@@ -202,7 +221,7 @@ test("DSH: check says what to do when dsh isn't installed", () => {
     process.execPath,
     ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", script],
     {
-      env: { ...process.env, HOME: empty, DSH_TEST_PROGRAM: "" },
+      env: { ...process.env, HOME: empty, USERPROFILE: empty, PATH: empty, DSH_TEST_PROGRAM: "" },
       encoding: "utf8",
     },
   );

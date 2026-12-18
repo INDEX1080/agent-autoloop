@@ -1,5 +1,7 @@
 // A retry cannot inherit another head's errors, forget its one check restart, or notify an owner whose agent is waiting;
 // a notify program never receives half a character where the owner's own words were cut.
+import cp from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,24 +92,32 @@ function loneUnits(text: string) {
   return at;
 }
 
-test(
-  "a cut in the owner's own words never hands the notify program half a character",
-  { skip: process.platform === "win32" && "the fake notify program runs by its #! line, which Windows doesn't read" },
-  () => {
-    // 300 code points but 301 code units, so a cut counted in units lands inside the last one.
-    const reason = "a".repeat(299) + "😀";
-    tellReturn(notify, "example/app", { number: 7, title: "改动" }, "a".repeat(40), reason);
-    const returned = JSON.parse(readFileSync(notices, "utf8").trim()).text;
-    assert.deepEqual(loneUnits(returned), []);
-    assert.ok(returned.includes(reason));
+test("a cut in the owner's own words never hands the notify program half a character", (t) => {
+  if (process.platform === "win32") {
+    const exec = cp.execFileSync;
+    cp.execFileSync = ((file: string, args: string[], options: object) => {
+      assert.equal(file, notify);
+      return exec(process.execPath, [notify, ...args], options);
+    }) as typeof exec;
+    syncBuiltinESMExports();
+    t.after(() => {
+      cp.execFileSync = exec;
+      syncBuiltinESMExports();
+    });
+  }
+  // 300 code points but 301 code units, so a cut counted in units lands inside the last one.
+  const reason = "a".repeat(299) + "😀";
+  tellReturn(notify, "example/app", { number: 7, title: "改动" }, "a".repeat(40), reason);
+  const returned = JSON.parse(readFileSync(notices, "utf8").trim()).text;
+  assert.deepEqual(loneUnits(returned), []);
+  assert.ok(returned.includes(reason));
 
-    writeFileSync(notices, "");
-    // 600 code points but 601 code units, for the longer cut the question path makes.
-    const asked = "a".repeat(599) + "😀";
-    const url = "https://github.com/example/app/issues/8";
-    tellQuestion(notify, "example/app", { number: 8, title: "要决定", body: asked, html_url: url });
-    const question = JSON.parse(readFileSync(notices, "utf8").trim()).text;
-    assert.deepEqual(loneUnits(question), []);
-    assert.ok(question.includes(asked));
-  },
-);
+  writeFileSync(notices, "");
+  // 600 code points but 601 code units, for the longer cut the question path makes.
+  const asked = "a".repeat(599) + "😀";
+  const url = "https://github.com/example/app/issues/8";
+  tellQuestion(notify, "example/app", { number: 8, title: "要决定", body: asked, html_url: url });
+  const question = JSON.parse(readFileSync(notices, "utf8").trim()).text;
+  assert.deepEqual(loneUnits(question), []);
+  assert.ok(question.includes(asked));
+});

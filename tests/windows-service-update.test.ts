@@ -2,8 +2,9 @@
 // running hub stopped before the new task is registered, so a registration Windows refuses leaves no hub at all.
 // A fake PowerShell stands in for Windows; nothing real is installed.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import cp, { spawn, spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setup } from "./helpers.ts";
@@ -13,11 +14,14 @@ const root = join(home, "windows");
 const calls = join(home, "calls.jsonl");
 const refuse = join(home, "refuse");
 mkdirSync(join(root, "System32", "WindowsPowerShell", "v1.0"), { recursive: true });
+const windows = process.platform === "win32";
+const fake = join(home, "powershell.cjs");
+const systemRoot = process.env.SystemRoot;
 process.env.SystemRoot = root;
 // It answers the scripts by what they do: the task is ours, the process in up.pid is the hub, and registering fails
 // while `refuse` exists.
 writeFileSync(
-  join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+  fake,
   `#!${process.execPath}
 const { appendFileSync, existsSync } = require("node:fs");
 const script = Buffer.from(process.argv[process.argv.indexOf("-EncodedCommand") + 1], "base64").toString("utf16le");
@@ -27,17 +31,31 @@ if (script.includes("Register-ScheduledTask") && existsSync(${JSON.stringify(ref
   process.exit(1);
 }
 if (script.includes("Unregister-ScheduledTask")) process.stdout.write("removed");
-if (script.includes("Win32_Process")) process.stdout.write("node agent-autoloop.ts up");
+if (script.includes("Win32_Process")) {
+  const pid=Number(/ProcessId = ([0-9]+)/.exec(script)?.[1]);
+  try { process.kill(pid,0); process.stdout.write("node agent-autoloop.ts up"); } catch {}
+}
 `,
 );
-chmodSync(join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), 0o755);
+const exec = cp.execFileSync;
+cp.execFileSync = ((file: string, args: string[], options: object) => {
+  assert.equal(file, join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"));
+  return exec(process.execPath, [fake, ...args], options);
+}) as typeof exec;
+syncBuiltinESMExports();
 Object.defineProperty(process, "platform", { value: "win32" });
 const { installService } = await import("../host/service.ts");
+// Child Node processes need the real Windows system libraries for initialization.
+if (systemRoot === undefined) delete process.env.SystemRoot;
+else process.env.SystemRoot = systemRoot;
 
 /** A process standing in for the running hub, its number left in up.pid as `up` leaves it. Not a child of this one, so
  * once stopped it is gone rather than left unreaped. */
 function runningHub() {
-  const pid = Number(spawnSync("sh", ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"], { encoding: "utf8" }).stdout);
+  const pid = windows
+    ? spawn(process.execPath, ["-e", "setTimeout(()=>{},60000)"], { stdio: "ignore", windowsHide: true }).pid!
+    : Number(spawnSync("sh", ["-c", "sleep 60 >/dev/null 2>&1 & echo $!"], { encoding: "utf8" }).stdout);
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
   writeFileSync(join(home, "up.pid"), String(pid));
   return pid;
 }

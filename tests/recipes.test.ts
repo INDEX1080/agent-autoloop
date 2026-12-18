@@ -6,7 +6,7 @@
 // the shell watcher stops working.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -135,15 +135,20 @@ test("ops-alerts: the curl in the README reaches the rule, and that key can't se
 });
 
 // Stands in for gh: notes what it was asked and prints the issues as gh's --json does.
-const FAKE_GH = `#!/bin/sh
-printf '%s\\n' "$*" > "$GH_LOG"
-cat "$GH_ISSUES"
+const FAKE_GH = `
+const fs = require("node:fs");
+require("node:child_process").execFileSync = (file,args) => {
+  if (file !== "gh") throw new Error(file);
+  fs.writeFileSync(process.env.GH_LOG,args.join(" ")+"\\n");
+  return fs.readFileSync(process.env.GH_ISSUES,"utf8");
+};
+require("node:module").syncBuiltinESMExports();
 `;
 
 function watch(args: string[], program = [process.execPath, join(RECIPES, "github-issues", "watch.ts")]) {
   const dir = mkdtempSync(join(scratch, "gh-"));
-  writeFileSync(join(dir, "gh"), FAKE_GH);
-  chmodSync(join(dir, "gh"), 0o755);
+  const preload = join(dir, "gh.cjs");
+  writeFileSync(preload, FAKE_GH);
   const issues = [
     {
       number: 12,
@@ -159,7 +164,10 @@ function watch(args: string[], program = [process.execPath, join(RECIPES, "githu
   const done = spawnSync(command, [...script, ...args], {
     env: {
       ...cleanEnv(),
-      PATH: `${dir}:${process.env.PATH}`,
+      NODE_OPTIONS: `--require "${preload.replaceAll("\\", "/")}"`,
+      GH_CONFIG_DIR: dir,
+      GH_TOKEN: undefined,
+      GITHUB_TOKEN: undefined,
       GH_LOG: join(dir, "log"),
       GH_ISSUES: join(dir, "issues.json"),
     },
@@ -169,44 +177,35 @@ function watch(args: string[], program = [process.execPath, join(RECIPES, "githu
   return { said: done.stdout, asked: readFileSync(join(dir, "log"), "utf8"), issues };
 }
 
-// The stand-in gh is a shell script, so this only runs where a POSIX shell is.
-test(
-  "github-issues: what the watcher prints goes through the worker whole, and the rules let it in",
-  { skip: process.platform === "win32" && "the stand-in gh is a shell script" },
-  () => {
-    const { said, issues } = watch(["owner/repo"]);
-    const { result, problem } = resultFrom(readMessage(said), {});
-    assert.equal(problem, undefined);
-    assert.equal(result.outcome, "done");
-    const events = result.events!;
-    assert.equal(events[0].id, "issue-12");
-    assert.equal(events[0].subject, "#12");
-    assert.equal(events[0].summary, issues[0].title);
-    assert.equal(events[0].detail, issues[0].body, "the body has to reach an Agent that can't go and read it");
-    assert.equal(events[0].link, issues[0].url);
-    assert.equal(events[1].detail, "");
-    assert.equal([...events[2].detail].length, 4000);
-    const rules = readRules("github-issues").rules;
-    const watcher = rules.find((rule: { emits?: unknown }) => rule.emits);
-    const handler = rules.find((rule: { skill?: string }) => rule.skill);
-    for (const { type } of events) {
-      assert.ok(watcher.emits.types.includes(type));
-      assert.ok(handler.when.types.includes(type));
-    }
-    assert.equal(handler.when.source, watcher.emits.source);
-  },
-);
+test("github-issues: what the watcher prints goes through the worker whole, and the rules let it in", () => {
+  const { said, issues } = watch(["owner/repo"]);
+  const { result, problem } = resultFrom(readMessage(said), {});
+  assert.equal(problem, undefined);
+  assert.equal(result.outcome, "done");
+  const events = result.events!;
+  assert.equal(events[0].id, "issue-12");
+  assert.equal(events[0].subject, "#12");
+  assert.equal(events[0].summary, issues[0].title);
+  assert.equal(events[0].detail, issues[0].body, "the body has to reach an Agent that can't go and read it");
+  assert.equal(events[0].link, issues[0].url);
+  assert.equal(events[1].detail, "");
+  assert.equal([...events[2].detail].length, 4000);
+  const rules = readRules("github-issues").rules;
+  const watcher = rules.find((rule: { emits?: unknown }) => rule.emits);
+  const handler = rules.find((rule: { skill?: string }) => rule.skill);
+  for (const { type } of events) {
+    assert.ok(watcher.emits.types.includes(type));
+    assert.ok(handler.when.types.includes(type));
+  }
+  assert.equal(handler.when.source, watcher.emits.source);
+});
 
-test(
-  "github-issues: the watcher's search is optional, and the rules use it to leave old issues alone",
-  { skip: process.platform === "win32" && "the stand-in gh is a shell script" },
-  () => {
-    assert.doesNotMatch(watch(["owner/repo"]).asked, /--search/);
-    assert.match(watch(["owner/repo", "created:>=2026-11-04"]).asked, /--search created:>=2026-11-04/);
-    // A rule written for the shell version still names it, and gets the same events.
-    const shell = watch(["owner/repo"], ["sh", join(ROOT, "examples", "watch-github-issues.sh")]);
-    assert.equal(shell.said, watch(["owner/repo"]).said);
-    const { agents } = readRules("github-issues");
-    assert.ok(agents.watcher.command.some((part: string) => part.startsWith("created:>=")));
-  },
-);
+test("github-issues: the watcher's search is optional, and the rules use it to leave old issues alone", () => {
+  assert.doesNotMatch(watch(["owner/repo"]).asked, /--search/);
+  assert.match(watch(["owner/repo", "created:>=2026-11-04"]).asked, /--search created:>=2026-11-04/);
+  // A rule written for the shell version still names it, and gets the same events.
+  const shell = watch(["owner/repo"], [testShell, join(ROOT, "examples", "watch-github-issues.sh")]);
+  assert.equal(shell.said, watch(["owner/repo"]).said);
+  const { agents } = readRules("github-issues");
+  assert.ok(agents.watcher.command.some((part: string) => part.startsWith("created:>=")));
+});

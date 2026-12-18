@@ -26,11 +26,15 @@ function brew(formula: string, versions: string[], linked: string) {
     writeFileSync(join(bin, "node"), "#!/bin/sh\n");
   }
   mkdirSync(join(root, "opt"), { recursive: true });
-  symlinkSync(join(root, "Cellar", formula, linked), join(root, "opt", formula));
+  symlinkSync(
+    join(root, "Cellar", formula, linked),
+    join(root, "opt", formula),
+    process.platform === "win32" ? "junction" : "dir",
+  );
   return {
-    roots: [root],
-    bin: (version: string) => join(root, "Cellar", formula, version, "bin", "node"),
-    opt: join(root, "opt", formula, "bin", "node"),
+    roots: [root.replaceAll("\\", "/")],
+    bin: (version: string) => join(root, "Cellar", formula, version, "bin", "node").replaceAll("\\", "/"),
+    opt: join(root, "opt", formula, "bin", "node").replaceAll("\\", "/"),
   };
 }
 

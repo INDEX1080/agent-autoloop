@@ -28,25 +28,14 @@
 // Codex at its usage limit says when it resets only in words, so the hub retries it for days and then gives the work up.
 import assert from "node:assert/strict";
 import { mkdirSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { test } from "node:test";
 import { setup } from "./helpers.ts";
 import { readMessage, resultFrom } from "../worker/contract.ts";
 
-process.env.PATH = `/nonexistent:${process.env.PATH}`;
+process.env.PATH = ["/nonexistent", process.env.PATH].join(delimiter);
 const { findProgram } = await import("../worker/agents.ts");
-// Command construction must also run on CI machines without Codex installed.
-const shell = process.env.SHELL;
 const primed = setup("adapters");
-const lookup = join(primed, "lookup.sh");
-// A program a path names has to be there: the worker looks a cached one up again once the file it named is gone.
-const installed = join(primed, "codex");
-writeFileSync(installed, "", { mode: 0o755 });
-writeFileSync(lookup, `#!/bin/sh\nprintf "%s\\n" '${installed}'\n`, { mode: 0o755 });
-process.env.SHELL = lookup;
-findProgram("codex");
-if (shell === undefined) delete process.env.SHELL;
-else process.env.SHELL = shell;
 type Adapter = import("../worker/agents.ts").Adapter;
 const claude: Adapter = (await import("../plugins/claude/agent.ts")).default;
 const codex: Adapter = (await import("../plugins/codex/agent.ts")).default;
@@ -61,22 +50,17 @@ const turn = {
   resume: null,
   cwd: "/x",
   access: "edit" as const,
-  contextFile: "/ctx.json",
+  contextFile: join(primed, "ctx.json"),
   folder: "/run",
 };
+writeFileSync(turn.contextFile, "{}");
 const has = (argv: string[], ...parts: string[]) => {
   const at = argv.indexOf(parts[0]);
   return at >= 0 && parts.every((part, i) => argv[at + i] === part);
 };
 
-// The program itself is looked up once: these only care about what follows it.
-const stubbed = (adapter: Adapter, t: object) => {
-  try {
-    return adapter.command({ ...turn, ...t });
-  } catch {
-    return null;
-  }
-};
+// These assertions concern argv, independent of which CLIs the developer installed.
+const stubbed = (adapter: Adapter, t: object) => adapter.command({ ...turn, program: process.execPath, ...t });
 
 test("a built-in agent starts the program its rules name, with its own arguments after it", () => {
   for (const adapter of [claude, codex, dsh, zcode]) {
@@ -86,7 +70,7 @@ test("a built-in agent starts the program its rules name, with its own arguments
   }
 });
 
-test("Claude Code: access, new and going on, model", { skip: !stubbed(claude, {}) }, () => {
+test("Claude Code: access, new and going on, model", () => {
   const argv = stubbed(claude, {})!;
   assert.ok(has(argv, "-p", "做这件事"));
   assert.ok(has(argv, "--session-id", "new-id"));
@@ -304,7 +288,7 @@ test("Claude Code: a receipt it wrote isn't lost when a background task calls it
   assert.deepEqual(readMessage(claude.read(ordinary, 0, "").text!).receipt, readMessage(earlier.result).receipt);
 });
 
-test("Codex: access, new and going on", { skip: !stubbed(codex, {}) }, () => {
+test("Codex: access, new and going on", () => {
   const argv = stubbed(codex, {})!;
   assert.deepEqual(argv.slice(1, 4), ["exec", "--json", "--skip-git-repo-check"]);
   assert.ok(argv.at(-1)!.endsWith("做这件事"));
@@ -325,7 +309,7 @@ test("Codex: access, new and going on", { skip: !stubbed(codex, {}) }, () => {
 
 test("Codex: new and resumed runs use only browser access configured for the background task", () => {
   for (const resume of [null, "thread-1"]) {
-    const prompt = codex.command({ ...turn, resume }).at(-1)!;
+    const prompt = stubbed(codex, { resume }).at(-1)!;
     assert.match(prompt, /后台 codex exec/);
     assert.match(prompt, /本轮实际可用的浏览器工具/);
     assert.match(prompt, /规则或 Skill.*浏览器入口/);
@@ -467,7 +451,7 @@ test("a plain command: placeholders filled in, stdout is its last message, a bad
     model: "m",
     command: ["tool", "--model={model}", "-p", "{prompt}", "--ctx", "{context}"],
   });
-  assert.deepEqual(argv, ["tool", "--model=m", "-p", "做这件事", "--ctx", "/ctx.json"]);
+  assert.deepEqual(argv, ["tool", "--model=m", "-p", "做这件事", "--ctx", turn.contextFile]);
   assert.deepEqual(command.read("好了\n", 0, ""), { text: "好了\n" });
   assert.deepEqual(command.read("中途", null, ""), {});
   assert.match(command.read("", 3, "boom").error!, /退出码 3：boom/);
@@ -574,14 +558,13 @@ test("a codex the app runs from its package comes before the copies it stopped r
   for (const folder of [dirname(copied), resources, join(resources, "plugins", "chrome"), aliases])
     mkdirSync(folder, { recursive: true });
   for (const program of [copied, packaged]) writeFileSync(program, "");
-  symlinkSync(join(resources, "codex-command-runner.exe"), join(aliases, "codex-core-command-runner.exe"));
-  symlinkSync(
-    join(resources, "plugins", "chrome", "extension-host.exe"),
-    join(aliases, "codex-chrome-native-host.exe"),
-  );
+  const alias = (target: string, file: string) =>
+    symlinkSync(target, file, process.platform === "win32" ? "junction" : "file");
+  alias(join(resources, "codex-command-runner.exe"), join(aliases, "codex-core-command-runner.exe"));
+  alias(join(resources, "plugins", "chrome", "extension-host.exe"), join(aliases, "codex-chrome-native-host.exe"));
   // Not every name there is a link, and a link doesn't have to lead into the package: neither is where codex is.
   writeFileSync(join(aliases, "desktop.ini"), "");
-  symlinkSync(join(local, "elsewhere", "other.exe"), join(aliases, "other.exe"));
+  alias(join(local, "elsewhere", "other.exe"), join(aliases, "other.exe"));
   const stamp = (file: string, time: string) => utimesSync(file, new Date(time), new Date(time));
   stamp(copied, "2026-11-10T00:36:00Z");
   stamp(packaged, "2026-12-11T20:01:00Z");

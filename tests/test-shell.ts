@@ -55,3 +55,31 @@ require("node:module").syncBuiltinESMExports();
   );
   return preload;
 }
+
+// For real Windows hubs in loop tests, record notification data without showing a tray icon.
+export function desktopFixture(home: string) {
+  if (process.platform !== "win32") return [];
+  const preload = join(home, "notify.cjs");
+  writeFileSync(
+    preload,
+    `
+const cp=require("node:child_process");
+const sync=cp.execFileSync, asyncExec=cp.execFile;
+const decode=args=>Buffer.from(args.at(-1),"base64").toString("utf16le");
+cp.execFileSync=(file,args,opts)=>{
+ if(file.endsWith("powershell.exe") && decode(args).includes("Get-Process explorer")) return "True";
+ return sync(file,args,opts);
+};
+cp.execFile=(file,args,opts,done)=>{
+ if(!file.endsWith("powershell.exe")) return asyncExec(file,args,opts,done);
+ const data=/FromBase64String\\('([^']+)'\\)/.exec(decode(args));
+ if(!data) return asyncExec(file,args,opts,done);
+ const {body}=JSON.parse(Buffer.from(data[1],"base64").toString());
+ require("node:fs").appendFileSync(${JSON.stringify(join(home, "notified.txt"))},body+"\\n");
+ setImmediate(done,null);
+};
+require("node:module").syncBuiltinESMExports();
+`,
+  );
+  return ["--require", preload];
+}

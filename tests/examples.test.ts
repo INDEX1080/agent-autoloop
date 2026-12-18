@@ -1,6 +1,7 @@
 // Failure modes: shell examples cross credential boundaries, drop a receipt or forget the delivered version; answering a
 // card does not resume its matter; the example exits successfully after an HTTP error; unrelated scheduled work takes the
 // example's claim. Only curl, jq and shell builtins run.
+import { testShell } from "./test-shell.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -30,11 +31,12 @@ after(() => {
 const url = `http://127.0.0.1:${(server.address() as any).port}`;
 const shell = (file: string, key: string, extra: Record<string, string> = {}) =>
   new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-    const child = spawn("sh", [`examples/${file}.sh`], {
+    const child = spawn(testShell, [`examples/${file}.sh`], {
       cwd: new URL("..", import.meta.url),
       env: { ...process.env, AGENT_AUTOLOOP_URL: url, AGENT_AUTOLOOP_KEY: key, AGENT_AUTOLOOP_ONCE: "1", ...extra },
       stdio: ["ignore", "pipe", "pipe"],
     });
+    child.on("error", (error) => resolve({ code: null, out: "", err: error.message }));
     let out = "";
     let err = "";
     child.stdout.on("data", (b) => (out += b));
