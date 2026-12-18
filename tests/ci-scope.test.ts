@@ -5,9 +5,10 @@
 // that can't be read means less checking rather than more.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { testShell } from "./test-shell.ts";
 import { after, test } from "node:test";
 
 const script = join(import.meta.dirname, "..", "scripts", "ci-scope.sh");
@@ -44,9 +45,7 @@ function write(root: string, file: string) {
 }
 
 function scope(root: string, event = "pull_request") {
-  const gitShell = join(process.env.ProgramFiles ?? "C:/Program Files", "Git", "bin", "sh.exe");
-  const shell = process.platform === "win32" && existsSync(gitShell) ? gitShell : "sh";
-  const ran = spawnSync(shell, [script], {
+  const ran = spawnSync(testShell, [script], {
     cwd: root,
     env: { ...process.env, GITHUB_EVENT_NAME: event },
     encoding: "utf8",

@@ -11,6 +11,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { testShell } from "./test-shell.ts";
 import { after, test } from "node:test";
 import { readMessage, resultFrom } from "../worker/contract.ts";
 
@@ -115,7 +116,7 @@ test("ops-alerts: the curl in the README reaches the rule, and that key can't se
     }
     const curl = /```bash\n(curl [\s\S]*?)```/.exec(readDoc("ops-alerts"))?.[1];
     assert.ok(curl, "README 里要有一条 curl");
-    const sent = spawnSync("sh", ["-c", curl.replaceAll("http://127.0.0.1:3350", url)], {
+    const sent = spawnSync(testShell, ["-c", curl.replaceAll("http://127.0.0.1:3350", url)], {
       env: { ...cleanEnv(), SHOP_KEY: key },
       encoding: "utf8",
     });
