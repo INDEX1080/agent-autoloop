@@ -27,6 +27,14 @@ import { tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { after, test } from "node:test";
 
+import { testShell } from "./test-shell.ts";
+import { powershell, psQuote } from "../host/command.ts";
+
+const windows = process.platform === "win32";
+const agentCommand = windows ? `"${process.execPath}"` : "true";
+const sh = windows ? testShell : "/bin/sh";
+const shellPath = (path: string) =>
+  windows ? path.replaceAll("\\", "/").replace(/^([A-Za-z]):/, (_, drive) => "/" + drive.toLowerCase()) : path;
 const repo = join(import.meta.dirname, "..");
 const script = join(repo, "install.sh");
 const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-autoloop-install-")));
@@ -34,6 +42,28 @@ const copy = join(dir, "the-program");
 for (const part of ["bin", "cli", "host", "kernel", "plugins", "protocol", "skills", "worker", "package.json"]) {
   cpSync(join(repo, part), join(copy, part), { recursive: true });
 }
+// The copied CLI runs natively under Git Bash. Allow its private-directory ACL operation only.
+// Record service calls instead of registering, stopping or starting a real Windows task.
+const preload = join(dir, "service.cjs");
+if (windows)
+  writeFileSync(
+    preload,
+    `
+const cp = require("node:child_process");
+const exec = cp.execFileSync;
+cp.execFileSync = (file, args, options) => {
+  if (!file.toLowerCase().endsWith("powershell.exe")) return exec(file,args,options);
+  const script = Buffer.from(args.at(-1),"base64").toString("utf16le");
+  if (script.includes("ScheduledTask")) {
+    require("node:fs").appendFileSync(require("node:path").join(process.env.USERPROFILE,"called"),script+"\\n");
+    return "";
+  }
+  if (!script.includes("DirectorySecurity")) return "";
+  return exec(file,args,options);
+};
+require("node:module").syncBuiltinESMExports();
+`,
+  );
 const locked: string[] = [];
 after(() => {
   for (const folder of locked) chmodSync(folder, 0o755);
@@ -53,7 +83,18 @@ function computer({ node = "real" }: { node?: "real" | "old" | "none" } = {}) {
   const tools = join(person, "tools");
   mkdirSync(tools, { recursive: true });
   for (const name of ["mkdir", "ln", "cat", "cp", "chmod", "sed", "sort", "tail"])
-    symlinkSync(system(name), join(tools, name));
+    if (windows) {
+      // Git Bash cannot apply mkdir -m on NTFS. The native CLI sets the ACL checked below.
+      // A hard link preserves -ef without requiring the Windows symlink privilege.
+      executable(
+        join(tools, name),
+        name === "mkdir"
+          ? 'if [ "$1 $2 $3" = "-p -m 700" ]; then shift 3; exec /usr/bin/mkdir -p "$@"; fi; exec /usr/bin/mkdir "$@"'
+          : name === "ln"
+            ? 'exec /usr/bin/ln "$2" "$3"'
+            : `exec /usr/bin/${name} "$@"`,
+      );
+    } else symlinkSync(system(name), join(tools, name));
   const called = join(person, "called");
   executable(
     join(tools, "git"),
@@ -64,16 +105,40 @@ case " $* " in *" clone "*) for target; do :; done; cp -R "${copy}" "$target"; m
   // `launchctl print` failing says nothing's loaded, which is what lets a first load go ahead at once.
   executable(join(tools, "launchctl"), `echo "launchctl $*" >> "${called}"\n[ "$1" != print ]`);
   executable(join(tools, "systemctl"), `echo "systemctl $*" >> "${called}"`);
-  if (node === "real") symlinkSync(process.execPath, join(tools, "node"));
+  if (node === "real") {
+    if (windows)
+      executable(join(tools, "node"), `exec "${shellPath(process.execPath)}" --require "${shellPath(preload)}" "$@"`);
+    else symlinkSync(process.execPath, join(tools, "node"));
+  }
   if (node === "old") executable(join(tools, "node"), `[ "$1" = -v ] && echo v22.1.0 || exit 1`);
   chmodSync(tools, 0o555);
   locked.push(tools);
   const hub = join(person, ".agent-autoloop");
   const program = join(hub, "app", "bin", "agent-autoloop.ts");
   const local = join(person, ".local", "bin");
-  const run = (path: string[], args = ["--no-service", "--command", "true", "--port", "3999"], shell = "/bin/sh") => {
+  const run = (path: string[], args = ["--no-service", "--command", agentCommand, "--port", "3999"], shell = sh) => {
     const env: NodeJS.ProcessEnv = { HOME: person, USERPROFILE: person, PATH: [...path, tools].join(":") };
-    return spawnSync(shell, [script, ...args], {
+    // A relative tools entry cannot be selected for installation, even where chmod cannot make it read-only.
+    const argv = windows
+      ? [
+          "-c",
+          'export HOME="$1" PATH="$2"; shift 2; exec /bin/sh "$@"',
+          "installer",
+          // Git Bash can map a concurrent shell's temp root to /tmp. Use the same spelling as PATH.
+          shellPath(person),
+          [...path.map(shellPath), "tools"].join(":"),
+          shellPath(script),
+          ...args,
+        ]
+      : [script, ...args];
+    if (windows) {
+      env.SystemRoot = process.env.SystemRoot;
+      env.PATH = "";
+      env.TEMP = made(join(person, "temp"));
+    }
+    return spawnSync(shell, argv, {
+      cwd: person,
+      windowsHide: true,
       env,
       encoding: "utf8",
       timeout: 30_000,
@@ -86,7 +151,13 @@ const made = (place: string) => {
   mkdirSync(place, { recursive: true });
   return place;
 };
-const isLink = (file: string) => lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() === true;
+function checkLink(file: string, target: string) {
+  if (windows) assert.equal(statSync(file, { bigint: true }).ino, statSync(target, { bigint: true }).ino);
+  else assert.equal(readlinkSync(file), target);
+}
+const how = (program: string) => (windows ? `& ${psQuote(process.execPath)} ${psQuote(program)}` : program);
+const isLink = (file: string) =>
+  windows ? existsSync(file) : lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() === true;
 
 test("installation keeps data private even when its root already exists with mode 0755", () => {
   const it = computer();
@@ -94,7 +165,9 @@ test("installation keeps data private even when its root already exists with mod
   chmodSync(it.hub, 0o755);
   const done = it.run([it.local]);
   assert.equal(done.status, 0, done.stderr + done.stdout);
-  assert.equal(statSync(it.hub).mode & 0o777, 0o700);
+  if (windows)
+    assert.equal(powershell(`[IO.Directory]::GetAccessControl(${psQuote(it.hub)}).AreAccessRulesProtected`), "True");
+  else assert.equal(statSync(it.hub).mode & 0o777, 0o700);
 });
 
 test("a computer that only takes work joins through the installer, with nothing of a hub set up on it", () => {
@@ -106,7 +179,7 @@ test("a computer that only takes work joins through the installer, with nothing 
     worker: { name: "mac", key: "k" },
   });
   assert.match(done.stdout, /接活/);
-  assert.equal(readlinkSync(join(it.local, "agent-autoloop")), it.program);
+  checkLink(join(it.local, "agent-autoloop"), it.program);
   // A second try, with the key corrected, must say it did nothing rather than that it updated.
   const again = it.run([it.local], ["join", "https://hub.test", "--worker", "mac", "--key", "other", "--no-service"]);
   assert.notEqual(again.status, 0);
@@ -122,7 +195,7 @@ test("a relative install home gives the PATH link the same target as an absolute
   const args = source.match(/^\s*ln -sf (.+)$/m)![1];
   for (const root of ["./my tools", "/work/my tools"]) {
     const probe = [paths, 'set -- "/home/u/.local/bin"', `printf '%s\\n' "$(pwd -P)" ${args}`].join("\n");
-    const result = spawnSync("sh", ["-c", probe], {
+    const result = spawnSync(testShell, ["-c", probe], {
       env: { ...process.env, AGENT_AUTOLOOP_HOME: root },
       windowsHide: true,
       encoding: "utf8",
@@ -140,9 +213,10 @@ test("the command goes in ~/.local/bin when that's on PATH, even behind another 
   const other = made(it.folder("other"));
   const done = it.run([other, it.local]);
   assert.equal(done.status, 0, done.stderr);
-  assert.equal(readlinkSync(join(it.local, "agent-autoloop")), it.program);
+  checkLink(join(it.local, "agent-autoloop"), it.program);
   assert.ok(!isLink(join(other, "agent-autoloop")));
-  assert.match(done.stdout, /先运行 agent-autoloop up 启动中台，再开一个终端运行 agent-autoloop try/);
+  const run = windows ? how(it.program) : "agent-autoloop";
+  assert.ok(done.stdout.includes(`先运行 ${run} up 启动中台，再开一个终端运行 ${run} try`), done.stdout);
   assert.doesNotMatch(done.stdout, /alias/);
 });
 
@@ -160,10 +234,10 @@ test("with ~/.local/bin not on PATH it goes in the first place that is, and leav
   const second = made(it.folder("second"));
   const done = it.run(["relative/bin", ".", it.folder("not-there"), first, second]);
   assert.equal(done.status, 0, done.stderr);
-  assert.equal(readlinkSync(join(first, "agent-autoloop")), it.program);
+  checkLink(join(first, "agent-autoloop"), it.program);
   assert.ok(!existsSync(it.local));
   assert.ok(!isLink(join(second, "agent-autoloop")));
-  assert.match(done.stdout, /agent-autoloop try/);
+  assert.ok(done.stdout.includes((windows ? how(it.program) : "agent-autoloop") + " try"));
   assert.doesNotMatch(done.stdout, /alias/);
 });
 
@@ -175,13 +249,13 @@ test("someone's own agent-autoloop stays as it was, and the next step doesn't se
   const done = it.run([theirs, after]);
   assert.equal(done.status, 0, done.stderr);
   assert.match(readFileSync(join(theirs, "agent-autoloop"), "utf8"), /echo their own/);
-  assert.equal(readlinkSync(join(after, "agent-autoloop")), it.program);
-  assert.match(done.stdout, new RegExp(`先运行 ${it.program} up`));
-  assert.match(done.stdout, new RegExp(`alias agent-autoloop='${it.program}'`));
+  checkLink(join(after, "agent-autoloop"), it.program);
+  assert.ok(done.stdout.includes(`先运行 ${how(it.program)} up`));
+  assert.ok(done.stdout.includes(`alias agent-autoloop='${shellPath(it.program)}'`));
 
   const linked = computer();
   const place = made(linked.local);
-  symlinkSync(join(place, "somewhere-else"), join(place, "agent-autoloop"));
+  symlinkSync(join(place, "somewhere-else"), join(place, "agent-autoloop"), windows ? "junction" : "file");
   assert.equal(linked.run([place]).status, 0);
   assert.equal(readlinkSync(join(place, "agent-autoloop")), join(place, "somewhere-else"));
 });
@@ -194,18 +268,22 @@ test(
     const done = it.run([]);
     assert.equal(done.status, 0, done.stderr);
     assert.ok(!existsSync(it.local));
-    assert.match(done.stdout, new RegExp(`先运行 ${it.program} up 启动中台，再开一个终端运行 ${it.program} try`));
-    assert.match(done.stdout, new RegExp(`alias agent-autoloop='${it.program}'`));
+    assert.ok(done.stdout.includes(`先运行 ${how(it.program)} up 启动中台，再开一个终端运行 ${how(it.program)} try`));
+    assert.ok(done.stdout.includes(`alias agent-autoloop='${shellPath(it.program)}'`));
     assert.doesNotMatch(readFileSync(script, "utf8"), /sudo/);
   },
 );
 
 test("the next step is try alone when a service has been started", () => {
   const it = computer();
-  const done = it.run([it.local], ["--command", "true", "--port", "3999"]);
+  const done = it.run([it.local], ["--command", agentCommand, "--port", "3999"]);
   assert.equal(done.status, 0, done.stderr);
-  assert.match(done.stdout, /运行 agent-autoloop try 跑一遍完整流程/);
-  assert.doesNotMatch(done.stdout, /agent-autoloop up/);
+  assert.ok(
+    done.stdout.includes(`运行 ${windows ? how(it.program) : "agent-autoloop"} try 跑一遍完整流程`),
+    done.stdout,
+  );
+  assert.doesNotMatch(done.stdout, / up 启动中台/);
+  if (windows) assert.match(readFileSync(it.called, "utf8"), /Register-ScheduledTask /);
 });
 
 for (const [node, words] of [
@@ -224,7 +302,7 @@ for (const [node, words] of [
     const shell = made(it.folder("shell"));
     executable(join(shell, "brew"), `[ "$*" = "--prefix node@24" ] && echo /homebrew/opt/node@24`);
     const line = done.stdout.split("\n").find((printed) => printed.includes("brew --prefix"))!;
-    const pasted = spawnSync("/bin/sh", ["-c", line.trim()], {
+    const pasted = spawnSync(sh, ["-c", line.trim()], {
       env: { HOME: shell, PATH: shell },
       encoding: "utf8",
     });
@@ -244,16 +322,20 @@ test("running it again updates and doesn't set anything up over what's there", (
   assert.match(kept.stdout, /更新好了/);
   assert.equal(readFileSync(join(it.hub, "rules.json"), "utf8"), "my rules");
   assert.equal(readFileSync(join(it.hub, "config.json"), "utf8"), config);
-  assert.equal(readlinkSync(join(it.local, "agent-autoloop")), it.program);
+  checkLink(join(it.local, "agent-autoloop"), it.program);
   // This stand-in lists no releases. What happens with some is in releases.test.ts, with the real git.
   assert.deepEqual(readFileSync(it.called, "utf8").trim().split("\n"), [
-    `git -C ${join(it.hub, "app")} config --get remote.origin.url`,
+    `git -C ${shellPath(join(it.hub, "app"))} config --get remote.origin.url`,
     "git ls-remote --refs --tags https://github.com/KKKKhazix/agent-autoloop.git v*",
-    `git -C ${join(it.hub, "app")} pull --ff-only --quiet`,
+    `git -C ${shellPath(join(it.hub, "app"))} pull --ff-only --quiet`,
   ]);
 
   rmSync(it.called);
   assert.equal(it.run([it.local], []).status, 0);
-  const service = process.platform === "darwin" ? /^launchctl bootstrap /m : /^systemctl --user enable --now /m;
+  const service = windows
+    ? /Start-ScheduledTask /
+    : process.platform === "darwin"
+      ? /^launchctl bootstrap /m
+      : /^systemctl --user enable --now /m;
   assert.match(readFileSync(it.called, "utf8"), service, "without --no-service an update restarts the service");
 });

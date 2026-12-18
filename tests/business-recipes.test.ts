@@ -16,6 +16,20 @@ import { readMessage, resultFrom } from "../worker/contract.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "agent-autoloop-business-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
+// Redirect only the collector's CLI in its own process. Windows cannot spawn a shebang from PATH.
+const preload = join(scratch, "lark.cjs");
+writeFileSync(
+  preload,
+  `
+const cp = require("node:child_process");
+const spawn = cp.spawnSync;
+cp.spawnSync = (program, args, options) => {
+  if (program !== "lark-cli") throw new Error(program);
+  return spawn(process.execPath, ["./lark-cli.mjs", ...args], options);
+};
+require("node:module").syncBuiltinESMExports();
+`,
+);
 const target = { id: "site", name: "示例网站", url: "https://example.com/health", contains: '"ok":true' };
 const empty = { events: [{ id: "tick-1" }], open: [] };
 
@@ -75,11 +89,10 @@ test("a Chinese health URL remains a valid event link in the worker receipt", ()
 
 function collect(mode = "ok") {
   const dir = mkdtempSync(join(scratch, "brief-"));
-  const cli = join(dir, "lark-cli");
+  const cli = join(dir, "lark-cli.mjs");
   writeFileSync(
     cli,
-    `#!${process.execPath}
-import fs from 'node:fs';
+    `import fs from 'node:fs';
 const args = process.argv.slice(2);
 fs.appendFileSync('calls.jsonl', JSON.stringify(args) + '\\n');
 if (${JSON.stringify(mode)} === 'auth') {
@@ -99,7 +112,6 @@ if (args[0] === 'api') {
 }
 console.log(JSON.stringify({ok:true,identity:'user',data}));
 `,
-    { mode: 0o755 },
   );
   writeFileSync(
     join(dir, "sources.json"),
@@ -121,11 +133,11 @@ console.log(JSON.stringify({ok:true,identity:'user',data}));
   writeFileSync(join(dir, "weekly-input.json"), '{"id":"old","reports":["old data"]}');
   const run = spawnSync(
     process.execPath,
-    [join(import.meta.dirname, "../examples/recipes/feishu-brief/collect.ts"), "sources.json"],
+    ["--require", preload, join(import.meta.dirname, "../examples/recipes/feishu-brief/collect.ts"), "sources.json"],
     {
       cwd: dir,
       encoding: "utf8",
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, AGENT_AUTOLOOP_CONTEXT: join(dir, "context.json") },
+      env: { ...process.env, AGENT_AUTOLOOP_CONTEXT: join(dir, "context.json") },
     },
   );
   return { dir, run, parsed: resultFrom(readMessage(run.stdout), {}) };
@@ -167,7 +179,7 @@ test("Feishu authorization failure asks once and never publishes the old snapsho
 
 function triage(mode = "ok") {
   const dir = mkdtempSync(join(scratch, "inbox-"));
-  const cli = join(dir, "lark-cli");
+  const cli = join(dir, "lark-cli.mjs");
   const summaries = [
     {
       message_id: "m-budget",
@@ -201,8 +213,7 @@ function triage(mode = "ok") {
   const bodies = { "m-budget": "机密正文：预算四十二万", "m-long": "长".repeat(3000) };
   writeFileSync(
     cli,
-    `#!${process.execPath}
-import fs from 'node:fs';
+    `import fs from 'node:fs';
 const args = process.argv.slice(2);
 fs.appendFileSync('calls.jsonl', JSON.stringify(args) + '\\n');
 const mode = ${JSON.stringify(mode)};
@@ -244,7 +255,6 @@ if (args[1] === '+triage' && mode === 'full') {
 }
 console.log(JSON.stringify({ ok: true, identity: 'user', data }));
 `,
-    { mode: 0o755 },
   );
   writeFileSync(
     join(dir, "sources.json"),
@@ -261,11 +271,11 @@ console.log(JSON.stringify({ ok: true, identity: 'user', data }));
   writeFileSync(join(dir, "inbox-input.json"), '{"id":"old","messages":["old data"]}');
   const run = spawnSync(
     process.execPath,
-    [join(import.meta.dirname, "../examples/recipes/inbox-triage/collect.ts"), "sources.json"],
+    ["--require", preload, join(import.meta.dirname, "../examples/recipes/inbox-triage/collect.ts"), "sources.json"],
     {
       cwd: dir,
       encoding: "utf8",
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, AGENT_AUTOLOOP_CONTEXT: join(dir, "context.json") },
+      env: { ...process.env, AGENT_AUTOLOOP_CONTEXT: join(dir, "context.json") },
     },
   );
   return { dir, run, parsed: resultFrom(readMessage(run.stdout), {}) };

@@ -15,11 +15,11 @@
 // seconds, unexplained, that floods the log and hides that clicks aren't arriving; waiting it out mustn't hold up stopping.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, test } from "node:test";
 import feishu, { render } from "../plugins/feishu/channel.ts";
 import webhook from "../plugins/webhook/channel.ts";
@@ -28,6 +28,66 @@ import type { Card } from "../host/channels.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "agent-autoloop-channels-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
+
+// Exercise commandLine's npm shim handling on Windows, with no shell parsing card content.
+function larkProgram(file: string, source: string) {
+  const windows = process.platform === "win32";
+  writeFileSync(windows ? file + ".cjs" : file, source, { mode: 0o755 });
+  if (!windows) return file;
+  writeFileSync(file + ".cmd", '@node "%~dp0\\' + basename(file) + '.cjs" %*');
+  return file + ".cmd";
+}
+
+function fakeLark(
+  file: string,
+  {
+    log,
+    events = [],
+    id = "om_5",
+    failPatch = false,
+    checkContent = false,
+    refused = false,
+    busy = false,
+  }: {
+    log?: string;
+    events?: string[];
+    id?: string;
+    failPatch?: boolean;
+    checkContent?: boolean;
+    refused?: boolean;
+    busy?: boolean;
+  },
+) {
+  return larkProgram(
+    file,
+    `#!${process.execPath}
+const args = process.argv.slice(2);
+const call = args.join(" ");
+if (call.includes("messages patch")) process.stdin.resume();
+const log = ${JSON.stringify(log)};
+if (log) require("node:fs").appendFileSync(log, (${busy} ? "consume" : call) + "\\n");
+if (args[0] === "event") {
+  if (${busy}) {
+    console.error("Error: failed_precondition: another event bus is already connected to this app (1 remote event connection(s) detected via API)");
+    process.exitCode = 1;
+  } else {
+    for (const line of ${JSON.stringify(events)}) console.log(line);
+    setTimeout(()=>{},30000);
+  }
+} else if (${refused} && call.includes("card-expired-token")) {
+  console.error('{"ok":false,"identity":"bot","error":{"type":"authorization","subtype":"missing_scope","message":"app lacks im:message:send_as_bot","console_url":"https://open.feishu.cn/app/cli_x/auth"}}');
+  process.exitCode=1;
+} else if (${refused} && call.includes("card-bad-field")) {
+  console.log('{"ok":false,"error":{"type":"invalid_request","message":"msg_type is required"}}');
+} else if (call.includes("fail-me") || (${failPatch} && call.includes("messages patch")) ||
+  (${checkContent} && !args[args.indexOf("--content")+1]?.startsWith("{"))) {
+  process.exitCode=1;
+} else {
+  console.log(JSON.stringify({ok:true,data:{message_id:${JSON.stringify(id)}}}));
+}
+`,
+  );
+}
 
 const base: Card = {
   id: 5,
@@ -99,9 +159,8 @@ test("feishu CLI calls leave the HTTP loop available", async () => {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const lark = join(dir, "async-lark");
-  writeFileSync(
-    lark,
+  const lark = larkProgram(
+    join(dir, "async-lark"),
     `#!${process.execPath}
 if (process.argv[2] === 'event') { setInterval(() => {}, 1000); }
 else {
@@ -112,7 +171,6 @@ else {
   })().catch(() => process.exit(1));
 }
 `,
-    { mode: 0o755 },
   );
   const stop = new AbortController();
   const cards = [base, { ...base, version: 2, ref: "om_5" }];
@@ -160,19 +218,7 @@ test("feishu: a lark-cli that can't be started is said, not left to take the hub
 
 test("feishu: a listener Feishu refuses for another connection is explained and tried again slowly", async () => {
   const calls = join(dir, "lark-refused.log");
-  const lark = join(dir, "lark-cli-refused");
-  writeFileSync(
-    lark,
-    `#!/bin/sh
-case "$*" in
-  *"event consume"*)
-    echo consume >> "${calls}"
-    echo "Error: failed_precondition: another event bus is already connected to this app (1 remote event connection(s) detected via API)" >&2
-    exit 1 ;;
-esac
-`,
-    { mode: 0o755 },
-  );
+  const lark = fakeLark(join(dir, "lark-cli-refused"), { log: calls, busy: true });
   const stop = new AbortController();
   const lines: string[] = [];
   const hub = {
@@ -195,27 +241,7 @@ esac
 });
 
 test("feishu: a first card works without lark-cli's stdin content convention", async () => {
-  const lark = join(dir, "lark-cli-no-stdin-content");
-  writeFileSync(
-    lark,
-    `#!/bin/sh
-case "$*" in
-  *"event consume"*) exec sleep 30 ;;
-  *"+messages-send"*)
-    previous=
-    content=
-    for argument do
-      if [ "$previous" = "--content" ]; then content=$argument; break; fi
-      previous=$argument
-    done
-    case "$content" in
-      \{*) echo '{"ok":true,"data":{"message_id":"om_5"}}' ;;
-      *) exit 1 ;;
-    esac ;;
-esac
-`,
-    { mode: 0o755 },
-  );
+  const lark = fakeLark(join(dir, "lark-cli-no-stdin-content"), { checkContent: true });
   const stop = new AbortController();
   const cards: (Card | null)[] = [base];
   const delivered: unknown[][] = [];
@@ -235,30 +261,26 @@ esac
       return {};
     },
   };
-  await feishu({ hub: hub as any, options: { user: "ou_me", lark }, log: () => {}, signal: stop.signal });
+  await feishu({
+    hub: hub as any,
+    options: { user: "ou_me", lark },
+    log: () => {},
+    signal: stop.signal,
+  });
   assert.deepEqual(failed, []);
   assert.deepEqual(delivered, [[5, 1, "om_5"]]);
 });
 
 test("feishu: sends once per card, updates in place, reports failure, and only real clicks count", async () => {
   const log = join(dir, "lark.log");
-  const lark = join(dir, "lark-cli");
   // A stand-in for lark-cli: records each call; `event consume` prints two clicks and waits to be stopped.
-  writeFileSync(
-    lark,
-    `#!/bin/sh
-echo "$*" >> "${log}"
-case "$*" in
-  *"event consume"*)
-    echo '{"action_value":"{\\"card\\":5,\\"choice\\":1}","operator_id":"ou_me","message_id":"om_5"}'
-    echo '{"action_value":"{\\"other\\":1}","operator_id":"ou_me","message_id":"om_5"}'
-    exec sleep 30 ;;
-  *fail-me*) exit 1 ;;
-  *) cat > /dev/null; echo '{"ok":true,"data":{"message_id":"om_5"}}' ;;
-esac
-`,
-  );
-  chmodSync(lark, 0o755);
+  const lark = fakeLark(join(dir, "lark-cli"), {
+    log,
+    events: [
+      '{"action_value":"{\\"card\\":5,\\"choice\\":1}","operator_id":"ou_me","message_id":"om_5"}',
+      '{"action_value":"{\\"other\\":1}","operator_id":"ou_me","message_id":"om_5"}',
+    ],
+  });
   const stop = new AbortController();
   const cards: (Card | null)[] = [
     base,
@@ -286,15 +308,12 @@ esac
       return { changed: true };
     },
   };
-  // A card that can't be sent: lark-cli is told to fail by the words in it.
-  writeFileSync(
-    lark,
-    readFileSync(lark, "utf8").replace(
-      "*fail-me*) exit 1 ;;",
-      '*+messages-send*) case "$*" in *fail-me*) exit 1 ;; esac; echo \'{"ok":true,"data":{"message_id":"om_5"}}\' ;;',
-    ),
-  );
-  await feishu({ hub: hub as any, options: { user: "ou_me", lark }, log: () => {}, signal: stop.signal });
+  await feishu({
+    hub: hub as any,
+    options: { user: "ou_me", lark },
+    log: () => {},
+    signal: stop.signal,
+  });
   const lines = readFileSync(log, "utf8").trim().split("\n");
   const sends = lines.filter((l) => l.includes("+messages-send"));
   assert.ok(sends[0].includes("--idempotency-key agent-autoloop-card-5"), "the key doesn't change with the version");
@@ -322,27 +341,9 @@ esac
 });
 
 test("feishu: a card lark-cli won't send says why and what to do, not the CLI's error body", async () => {
-  const lark = join(dir, "lark-cli-refused-send");
   // A stand-in for lark-cli: the bot missing a permission comes back on stderr with exit 1, a bad request as an error
   // body with 0.
-  writeFileSync(
-    lark,
-    `#!/bin/sh
-case "$*" in
-  *"event consume"*) exec sleep 30 ;;
-  *+messages-send*)
-    case "$*" in
-      *card-expired-token*)
-        echo '{"ok":false,"identity":"bot","error":{"type":"authorization","subtype":"missing_scope","message":"app lacks im:message:send_as_bot","console_url":"https://open.feishu.cn/app/cli_x/auth"}}' >&2
-        exit 1 ;;
-      *card-bad-field*)
-        echo '{"ok":false,"error":{"type":"invalid_request","message":"msg_type is required"}}'
-        exit 0 ;;
-    esac ;;
-esac
-`,
-    { mode: 0o755 },
-  );
+  const lark = fakeLark(join(dir, "lark-cli-refused-send"), { refused: true });
   const stop = new AbortController();
   const cards: (Card | null)[] = [
     { ...base, title: "card-expired-token" },
@@ -378,19 +379,12 @@ esac
 });
 
 test("feishu: U+2028 and U+2029 in a handling note don't lose the click", async () => {
-  const lark = join(dir, "lark-cli-separators");
-  writeFileSync(
-    lark,
-    `#!/bin/sh
-case "$*" in
-  *"event consume"*)
-    echo '{"action_name":"handling_note_submit_8","action_value":"","form_value":"{\\"note\\":\\"第一行 第二行 第三行\\"}","operator_id":"ou_me","message_id":"om_8"}'
-    exec sleep 30 ;;
-  *) cat > /dev/null; echo '{"ok":true,"data":{"message_id":"om_8"}}' ;;
-esac
-`,
-  );
-  chmodSync(lark, 0o755);
+  const lark = fakeLark(join(dir, "lark-cli-separators"), {
+    id: "om_8",
+    events: [
+      '{"action_name":"handling_note_submit_8","action_value":"","form_value":"{\\"note\\":\\"第一行 第二行 第三行\\"}","operator_id":"ou_me","message_id":"om_8"}',
+    ],
+  });
   const stop = new AbortController();
   const answers: unknown[][] = [];
   let answered = () => {};
@@ -408,28 +402,26 @@ esac
       return { changed: true };
     },
   };
-  await feishu({ hub: hub as any, options: { user: "ou_me", lark }, log: () => {}, signal: stop.signal });
+  await feishu({
+    hub: hub as any,
+    options: { user: "ou_me", lark },
+    log: () => {},
+    signal: stop.signal,
+  });
   assert.deepEqual(answers, [[8, { choice: 0, by: "ou_me", ref: "om_8", text: "第一行 第二行 第三行" }]]);
 });
 
 test("feishu: a form submit carries the handling note, and the button's name finds its card", async () => {
   const log = join(dir, "lark-note.log");
-  const lark = join(dir, "lark-cli-note");
   // A form submit has an empty action_value: the card's number is in the button's name, the note in form_value.
-  writeFileSync(
-    lark,
-    `#!/bin/sh
-echo "$*" >> "${log}"
-case "$*" in
-  *"event consume"*)
-    echo '{"action_name":"handling_note_submit_7","action_tag":"button","action_value":"","form_value":"{\\"note\\":\\"已回他，下周发视频\\"}","operator_id":"ou_me","message_id":"om_7"}'
-    echo '{"action_name":"handling_note_submit_7","action_value":"{\\"card\\":7,\\"choice\\":0}","operator_id":"ou_me","message_id":"om_7"}'
-    exec sleep 30 ;;
-  *) cat > /dev/null; echo '{"ok":true,"data":{"message_id":"om_7"}}' ;;
-esac
-`,
-  );
-  chmodSync(lark, 0o755);
+  const lark = fakeLark(join(dir, "lark-cli-note"), {
+    log,
+    id: "om_7",
+    events: [
+      '{"action_name":"handling_note_submit_7","action_tag":"button","action_value":"","form_value":"{\\"note\\":\\"已回他，下周发视频\\"}","operator_id":"ou_me","message_id":"om_7"}',
+      '{"action_name":"handling_note_submit_7","action_value":"{\\"card\\":7,\\"choice\\":0}","operator_id":"ou_me","message_id":"om_7"}',
+    ],
+  });
   const stop = new AbortController();
   const cards: (Card | null)[] = [{ ...base, id: 7, kind: "notice", options: [], ref: "om_7" }];
   const calls: unknown[][] = [];
@@ -451,7 +443,12 @@ esac
       return { changed: true };
     },
   };
-  await feishu({ hub: hub as any, options: { user: "ou_me", lark }, log: () => {}, signal: stop.signal });
+  await feishu({
+    hub: hub as any,
+    options: { user: "ou_me", lark },
+    log: () => {},
+    signal: stop.signal,
+  });
   assert.deepEqual(
     calls.filter((c) => c[0] === "answer"),
     [
@@ -464,22 +461,15 @@ esac
 
 test("feishu: an ask card's text form answers with the words and no choice", async () => {
   const log = join(dir, "lark-free.log");
-  const lark = join(dir, "lark-cli-free");
   // A free-text submit has no choice: the words are the answer, and an empty one answers nothing.
-  writeFileSync(
-    lark,
-    `#!/bin/sh
-echo "$*" >> "${log}"
-case "$*" in
-  *"event consume"*)
-    echo '{"action_name":"ask_text_submit_7","action_tag":"button","action_value":"","form_value":"{\\"note\\":\\"账号 test-ops 密码 s3cret\\"}","operator_id":"ou_me","message_id":"om_7"}'
-    echo '{"action_name":"ask_text_submit_7","action_tag":"button","action_value":"","form_value":"{\\"note\\":\\"   \\"}","operator_id":"ou_me","message_id":"om_7"}'
-    exec sleep 30 ;;
-  *) cat > /dev/null; echo '{"ok":true,"data":{"message_id":"om_7"}}' ;;
-esac
-`,
-  );
-  chmodSync(lark, 0o755);
+  const lark = fakeLark(join(dir, "lark-cli-free"), {
+    log,
+    id: "om_7",
+    events: [
+      '{"action_name":"ask_text_submit_7","action_tag":"button","action_value":"","form_value":"{\\"note\\":\\"账号 test-ops 密码 s3cret\\"}","operator_id":"ou_me","message_id":"om_7"}',
+      '{"action_name":"ask_text_submit_7","action_tag":"button","action_value":"","form_value":"{\\"note\\":\\"   \\"}","operator_id":"ou_me","message_id":"om_7"}',
+    ],
+  });
   const stop = new AbortController();
   const cards: (Card | null)[] = [{ ...base, id: 7, ref: "om_7" }];
   const calls: unknown[][] = [];
@@ -501,7 +491,12 @@ esac
       return { changed: true };
     },
   };
-  await feishu({ hub: hub as any, options: { user: "ou_me", lark }, log: () => {}, signal: stop.signal });
+  await feishu({
+    hub: hub as any,
+    options: { user: "ou_me", lark },
+    log: () => {},
+    signal: stop.signal,
+  });
   assert.deepEqual(
     calls.filter((c) => c[0] === "answer"),
     [["answer", 7, { by: "ou_me", ref: "om_7", text: "账号 test-ops 密码 s3cret" }]],
@@ -606,20 +601,8 @@ test("GitHub: signed or not taken, and what it says becomes a plain event", () =
 /** A Feishu channel handed these cards, with a lark-cli that refuses every update: what it ran, and what it told the hub. */
 async function refusedUpdates(given: Card[]) {
   const log = join(dir, "lark-patch.log");
-  const lark = join(dir, "lark-patch");
   rmSync(log, { force: true });
-  writeFileSync(
-    lark,
-    `#!/bin/sh
-echo "$*" >> "${log}"
-case "$*" in
-  *"event consume"*) exec sleep 30 ;;
-  *"messages patch"*) cat > /dev/null; exit 1 ;;
-  *) cat > /dev/null; echo '{"ok":true,"data":{"message_id":"om_new"}}' ;;
-esac
-`,
-  );
-  chmodSync(lark, 0o755);
+  const lark = fakeLark(join(dir, "lark-patch"), { log, id: "om_new", failPatch: true });
   const stop = new AbortController();
   const cards: Card[] = [...given];
   const calls: unknown[][] = [];
@@ -642,7 +625,12 @@ esac
       return { changed: true };
     },
   };
-  await feishu({ hub: hub as any, options: { user: "ou_me", lark }, log: () => {}, signal: stop.signal });
+  await feishu({
+    hub: hub as any,
+    options: { user: "ou_me", lark },
+    log: () => {},
+    signal: stop.signal,
+  });
   return { lines: readFileSync(log, "utf8").trim().split("\n"), calls };
 }
 

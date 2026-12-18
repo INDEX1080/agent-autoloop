@@ -16,7 +16,8 @@ process.env.AGENT_AUTOLOOP_HOME = home;
 process.env.HOME = scratch;
 process.env.USERPROFILE = scratch;
 process.env.XDG_CONFIG_HOME = join(scratch, "config");
-after(() => rmSync(scratch, { recursive: true, force: true }));
+// Windows can briefly hold the run directory after the supervisor publishes its exit.
+after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 5 }));
 const { createWorker } = await import("../worker/worker.ts");
 
 // CI has no fish, so this keeps the two things about it that matter: no $0 or $@, and no arguments reach the command.
