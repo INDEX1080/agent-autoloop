@@ -142,6 +142,7 @@ Each recipe includes sample rules and setup instructions (written in Chinese).
 | Task | Included workflow |
 |---|---|
 | [Morning brief](examples/recipes/morning-brief/README.md) | Summarize local notes and Git commits at 8 AM by default; write `briefs/YYYY-MM-DD.md` |
+| [Task self-review](examples/recipes/task-review/README.md) | Check sources and revise local drafts on a schedule or as part of an existing task. |
 | [GitHub issues](examples/recipes/github-issues/README.md) | Poll every five minutes, edit code locally, and notify you to review; no commits, pushes, or issue replies |
 | [Production alerts](examples/recipes/ops-alerts/README.md) | Receive an error, investigate local code, ask before restarting, and continue after your answer |
 | [User feedback](examples/recipes/feedback/README.md) | Re-read current feedback, fix, deliver and verify, then prepare a reply; ask you in Feishu and resume after your answer |

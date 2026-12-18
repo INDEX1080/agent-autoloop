@@ -17,6 +17,7 @@ import { readMessage, resultFrom } from "../worker/contract.ts";
 const ROOT = join(import.meta.dirname, "..");
 const RECIPES = join(ROOT, "examples", "recipes");
 const NAMES = [
+  "task-review",
   "morning-brief",
   "github-issues",
   "ops-alerts",

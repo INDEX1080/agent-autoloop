@@ -1,0 +1,18 @@
+{
+  "sources": {},
+  "agents": {
+    "reviewer": { "name": "Agent", "worker": "mac-mini", "use": "codex", "access": "edit" }
+  },
+  "rules": [
+    {
+      "name": "每日资料整理与自检",
+      "when": { "cron": "0 8 * * *" },
+      "to": "reviewer",
+      "cwd": "~/notes",
+      "skill": "autoloop-task-review",
+      "prompt": "仅用本地 inbox 里的资料，按预定日期整理到 drafts/YYYY-MM-DD.md。逐条核对来源，保留人工修改，无新资料不写文件。只生成本地草稿，不提交、不推送、不发布。",
+      "maxActive": 1,
+      "tell": "always"
+    }
+  ]
+}

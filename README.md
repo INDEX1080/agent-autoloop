@@ -140,6 +140,7 @@ Agent 结束了这一轮，问了你一个问题。它现在不占进程、不�
 | 想做什么 | 已经封装好的流程 |
 |---|---|
 | [每日早报](examples/recipes/morning-brief/README.md) | 默认每天 8 点整理本地笔记和 Git 提交，写入 `briefs/YYYY-MM-DD.md` |
+| [通用任务自审](examples/recipes/task-review/README.md) | 整理资料、核对来源并修正草稿，支持接入已有任务 |
 | [跟进 GitHub Issue](examples/recipes/github-issues/README.md) | 每 5 分钟查新 Issue，在本地改代码并通知你查看；不提交、不推送、不回复 Issue |
 | [线上告警排查](examples/recipes/ops-alerts/README.md) | 接收报错、对照代码查原因，需要重启时发卡片询问，回答后继续 |
 | [用户反馈处理](examples/recipes/feedback/README.md) | 重读反馈当前状态、修复、交付核实、准备回复；需要决定时飞书问你，回答后继续 |
