@@ -14,6 +14,7 @@ mkdirSync(project);
 process.env.AGENT_AUTOLOOP_HOME = home;
 // A real fish reads its owner's config otherwise.
 process.env.HOME = scratch;
+process.env.USERPROFILE = scratch;
 process.env.XDG_CONFIG_HOME = join(scratch, "config");
 after(() => rmSync(scratch, { recursive: true, force: true }));
 const { createWorker } = await import("../worker/worker.ts");

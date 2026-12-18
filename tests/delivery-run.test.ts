@@ -13,10 +13,11 @@
 // failed before the delivery was asked for and run again, or so is one failing before a handoff GitHub turned away at first
 // comes back; a long repository name makes a polled event's type too long, and the whole receipt is turned away; waiters
 // that find a dead owner's merge lock at the same moment each remove the lock another has just taken, so two merge at once.
-// Nothing here reaches GitHub: `gh` is a stand-in first on PATH, and the Git remote is a local folder.
+// Nothing here reaches GitHub: `gh` is redirected to a local stand-in, and the Git remote is a local folder.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import childProcess, { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -97,7 +98,34 @@ if (written) {
 `,
   { mode: 0o755 },
 );
-process.env.PATH = `${bin}:${process.env.PATH}`;
+// Windows cannot execute a shebang stub via PATH. Redirect both entry points
+// in this isolated test process so a real authenticated gh never takes its place.
+const original = { execFile: childProcess.execFile, execFileSync: childProcess.execFileSync };
+for (const key of ["execFile", "execFileSync"] as const) {
+  Object.assign(childProcess, {
+    [key]: new Proxy(original[key], {
+      apply(fn, receiver, args) {
+        if (args[0] === "gh") {
+          args[0] = process.execPath;
+          args[1] = [join(bin, "gh"), ...args[1]];
+        }
+        if (
+          process.platform === "win32" &&
+          ["ignored", "late", "stalled"].some((name) => args[0] === join(root, "notify-" + name + ".mjs"))
+        ) {
+          args[1] = [args[0], ...args[1]];
+          args[0] = process.execPath;
+        }
+        return Reflect.apply(fn, receiver, args);
+      },
+    }),
+  });
+}
+syncBuiltinESMExports();
+after(() => {
+  Object.assign(childProcess, original);
+  syncBuiltinESMExports();
+});
 process.env.FAKE_GH_ROUTES = routes;
 process.env.FAKE_GH_CALLS = calls;
 process.env.FAKE_GH_STATUSES = statuses;
@@ -135,7 +163,7 @@ const remote = join(root, "remote");
 const gitConfig = join(root, "gitconfig");
 writeFileSync(
   gitConfig,
-  `[url "file://${remote}"]\n\tinsteadOf = https://github.com/example/app.git\n[user]\n\tname = t\n\temail = t@t\n`,
+  `[url "${pathToFileURL(remote).href}"]\n\tinsteadOf = https://github.com/example/app.git\n[user]\n\tname = t\n\temail = t@t\n`,
 );
 process.env.GIT_CONFIG_GLOBAL = gitConfig;
 process.env.GIT_CONFIG_SYSTEM = "/dev/null";

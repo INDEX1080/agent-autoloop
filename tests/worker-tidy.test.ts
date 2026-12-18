@@ -94,7 +94,7 @@ test("only finished runs' folders old enough go", async () => {
 
 test(
   "a folder that can't be cleared is said and leaves the rest to go",
-  { skip: process.getuid!() === 0 },
+  { skip: !process.getuid || process.getuid() === 0 },
   async () => {
     const lines: string[] = [];
     const worker = createWorker({ hub: quiet() as any, name: "w1", wait: 0, log: (line) => lines.push(line) });

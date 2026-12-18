@@ -72,7 +72,7 @@ case " $* " in *" clone "*) for target; do :; done; cp -R "${copy}" "$target"; m
   const program = join(hub, "app", "bin", "agent-autoloop.ts");
   const local = join(person, ".local", "bin");
   const run = (path: string[], args = ["--no-service", "--command", "true", "--port", "3999"], shell = "/bin/sh") => {
-    const env: NodeJS.ProcessEnv = { HOME: person, PATH: [...path, tools].join(":") };
+    const env: NodeJS.ProcessEnv = { HOME: person, USERPROFILE: person, PATH: [...path, tools].join(":") };
     return spawnSync(shell, [script, ...args], {
       env,
       encoding: "utf8",

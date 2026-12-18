@@ -212,7 +212,7 @@ test("the user's Agents are shown how to set it up, when this is the install in 
   mkdirSync(join(person, ".claude"));
   mkdirSync(join(person, ".codex", "skills", "agent-autoloop"), { recursive: true });
   writeFileSync(join(person, ".codex", "skills", "agent-autoloop", "SKILL.md"), "their own");
-  const usual: NodeJS.ProcessEnv = { ...env, HOME: person };
+  const usual: NodeJS.ProcessEnv = { ...env, HOME: person, USERPROFILE: person };
   delete usual.AGENT_AUTOLOOP_HOME;
   const done = spawnSync(
     process.execPath,

@@ -1033,7 +1033,7 @@ test("trouble with one run waits for the next round and holds up no other", asyn
     const other = job();
     hub.jobs.push(other);
     await until(w, () => Boolean(resultOf(hub, other)));
-    if (process.getuid!() !== 0) {
+    if (process.getuid && process.getuid() !== 0) {
       assert.equal(resultOf(hub, troubled), undefined);
       const troubles = () => lines.filter((line) => line.includes(`run ${troubled.run}:`) && line.includes("EACCES"));
       assert.equal(troubles().length, 1);

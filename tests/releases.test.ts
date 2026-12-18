@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { after, test } from "node:test";
 import { updateCode } from "../cli/update.ts";
 import { releaseOf } from "../host/version.ts";
@@ -42,7 +43,7 @@ const original = join(dir, "published");
 const gitConfig = join(dir, "gitconfig");
 writeFileSync(
   gitConfig,
-  `[url "file://${original}"]\n\tinsteadOf = ${PUBLISHED}\n\tinsteadOf = ${PUBLISHED_HTTPS}\n\tinsteadOf = ${PUBLISHED_SSH}\n${LOOKALIKES.map((url) => `\tinsteadOf = ${url}\n`).join("")}[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n`,
+  `[url "${pathToFileURL(original).href}"]\n\tinsteadOf = ${PUBLISHED}\n\tinsteadOf = ${PUBLISHED_HTTPS}\n\tinsteadOf = ${PUBLISHED_SSH}\n${LOOKALIKES.map((url) => `\tinsteadOf = ${url}\n`).join("")}[user]\n\tname = t\n\temail = t@t\n[init]\n\tdefaultBranch = main\n`,
 );
 process.env.GIT_CONFIG_GLOBAL = gitConfig;
 process.env.GIT_CONFIG_SYSTEM = "/dev/null";
@@ -115,7 +116,7 @@ test("an install made before releases leaves main for the newest release", () =>
 });
 
 test("a copy from a repository given by hand follows that repository", () => {
-  const root = copy(`file://${original}`);
+  const root = copy(`${pathToFileURL(original).href}`);
   const before = at(root);
   assert.equal(before, tip);
   const moreRecent = publish("newer on main");
@@ -127,12 +128,24 @@ test("a copy from a repository given by hand follows that repository", () => {
 test("a failed look at the releases is a failure, not news that nothing changed", () => {
   const root = copy("--branch", "v1.9.0", PUBLISHED);
   git(root, "config", "remote.origin.url", PUBLISHED);
-  writeFileSync(gitConfig, readFileSync(gitConfig, "utf8").replace(`file://${original}`, `file://${dir}/nowhere`));
+  writeFileSync(
+    gitConfig,
+    readFileSync(gitConfig, "utf8").replace(
+      `${pathToFileURL(original).href}`,
+      `${pathToFileURL(join(dir, "nowhere")).href}`,
+    ),
+  );
   try {
     assert.throws(() => updateCode(root));
     assert.equal(at(root), versions["v1.9.0"]);
   } finally {
-    writeFileSync(gitConfig, readFileSync(gitConfig, "utf8").replace(`file://${dir}/nowhere`, `file://${original}`));
+    writeFileSync(
+      gitConfig,
+      readFileSync(gitConfig, "utf8").replace(
+        `${pathToFileURL(join(dir, "nowhere")).href}`,
+        `${pathToFileURL(original).href}`,
+      ),
+    );
   }
 });
 
@@ -182,7 +195,7 @@ test("the installer recognizes the official repository's SSH URL, and asks it fo
   const sshOnly = join(person, "gitconfig");
   writeFileSync(
     sshOnly,
-    `[url "file://${original}"]\n\tinsteadOf = ${PUBLISHED_SSH}\n[url "file://${dir}/nowhere/"]\n\tinsteadOf = https://github.com/\n`,
+    `[url "${pathToFileURL(original).href}"]\n\tinsteadOf = ${PUBLISHED_SSH}\n[url "${pathToFileURL(join(dir, "nowhere")).href}/"]\n\tinsteadOf = https://github.com/\n`,
   );
   const it = install(person, { AGENT_AUTOLOOP_REPO: PUBLISHED_SSH, GIT_CONFIG_GLOBAL: sshOnly });
   assert.equal(at(it.app), versions["v1.10.0"]);
@@ -224,7 +237,7 @@ test("a repository given to the installer by hand is installed as it stands", ()
   const person = join(dir, "by-hand");
   mkdirSync(person);
   const expected = at(original);
-  const it = install(person, { AGENT_AUTOLOOP_REPO: `file://${original}` });
+  const it = install(person, { AGENT_AUTOLOOP_REPO: `${pathToFileURL(original).href}` });
   assert.equal(at(it.app), expected);
 });
 
@@ -243,7 +256,7 @@ test("the installer stops when it can't look at the releases, rather than instal
 test("the installer run over a copy from elsewhere leaves it following there, and update goes on working", () => {
   const person = join(dir, "over-by-hand");
   mkdirSync(person);
-  const it = install(person, { AGENT_AUTOLOOP_REPO: `file://${original}` });
+  const it = install(person, { AGENT_AUTOLOOP_REPO: `${pathToFileURL(original).href}` });
   writeFileSync(join(person, "hub", "config.json"), "{}");
   const newer = publish("newer still, on main");
   install(person);

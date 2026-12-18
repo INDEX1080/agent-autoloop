@@ -62,6 +62,7 @@ function install() {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: person,
+    USERPROFILE: person,
     PATH: [standIns, join(person, ".local", "bin"), elsewhere, mine, theirs, dangling, "/usr/bin", "/bin"].join(":"),
   };
   for (const name of [
