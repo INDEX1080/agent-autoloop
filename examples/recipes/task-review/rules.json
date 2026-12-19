@@ -1,7 +1,7 @@
 {
   "sources": {},
   "agents": {
-    "reviewer": { "name": "Agent", "worker": "mac-mini", "use": "codex", "access": "edit" }
+    "reviewer": { "name": "Agent", "worker": "mac-mini", "use": "codex", "access": "edit", "timeout": 20 }
   },
   "rules": [
     {
