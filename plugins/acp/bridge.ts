@@ -215,7 +215,12 @@ export async function bridge(turn: Turn) {
     if (result.stopReason !== "end_turn") throw new Error(`ACP 没有完成这一轮：${result.stopReason}`);
     // end_turn with nothing said is not a turn that stopped early: an agent whose model refused answers this way, and the
     // old reason quoted "end_turn" back as if it had failed, leaving no cause to look for.
-    if (!text.trim()) throw new Error("ACP 说这一轮结束了，但没有回文字");
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error("ACP 说这一轮结束了，但没有回文字");
+    // Some ACP servers (e.g. Antigravity) report startup/executor/API failures as a lone `⚠ ...` message with end_turn.
+    if (/^⚠\s*(?:failed to construct executor:|agent executor error:|FAILED_PRECONDITION\b)[^\r\n]*$/.test(trimmed)) {
+      throw new Error(trimmed);
+    }
     console.log(JSON.stringify({ session, text, finished: true }));
   } catch (error) {
     // Now and not on the way out: the agent, or what it left holding its output, can keep this process here for good,

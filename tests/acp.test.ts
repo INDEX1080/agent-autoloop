@@ -340,6 +340,25 @@ test("ACP says a turn came back empty, not that it failed to finish", async () =
   assert.doesNotMatch(reading.error!, /没有完成这一轮/, "it did finish; it just said nothing");
 });
 
+test("ACP treats a lone executor error banner on end_turn as a failure, not a finished answer", async () => {
+  const banner = "⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found";
+  const failed = await launch(
+    "executor-banner",
+    `on['session/prompt'] = (m) => { say(${JSON.stringify(`\n${banner}\n`)}); send({ id: m.id, result: { stopReason: 'end_turn' } }); };`,
+  );
+  assert.notEqual(failed.code, 0);
+  const reading = acp.read(failed.out, failed.code, failed.err);
+  assert.equal(reading.text, undefined);
+  assert.equal(reading.error, banner);
+
+  const normal = await launch(
+    "warning-prose",
+    `on['session/prompt'] = (m) => { say('⚠ 已更新設定，僅提示注意'); send({ id: m.id, result: { stopReason: 'end_turn' } }); };`,
+  );
+  assert.equal(normal.code, 0, normal.err);
+  assert.equal(acp.read(normal.out, normal.code, normal.err).text, "⚠ 已更新設定，僅提示注意");
+});
+
 test("ACP's reason for a failure keeps what the agent itself said", async () => {
   const result = await launch(
     "says-why",
