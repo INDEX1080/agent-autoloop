@@ -711,6 +711,43 @@ test("a session that can't be gone on in starts a new one, once", async () => {
   );
 });
 
+test("a session that hits the context limit rolls over once into a fresh session with handoff instructions", async () => {
+  const hub = fakeHub();
+  const promptLog = join(home, "handoff-prompt.txt");
+  const script = `if [ -n "$1" ]; then printf 'session=old\\nTURN-BEGAN\\n'; echo "no messages fit within the context token budget" >&2; exit 1; fi; printf '%s' "$2" > ${JSON.stringify(promptLog)}; printf 'session=fresh-1\\n接力完成\\n'`;
+  hub.jobs.push(job({ use: "scripted", command: [script], session: "old" }));
+  const w = worker(hub);
+  await until(w, () => hub.results.length === 1);
+  assert.deepEqual(
+    [hub.results[0].outcome, hub.results[0].summary, hub.results[0].session],
+    ["done", "接力完成", "fresh-1"],
+  );
+  const handedPrompt = readFileSync(promptLog, "utf8");
+  assert.match(handedPrompt, /上一个会话（old）已达到上下文上限/);
+  assert.match(handedPrompt, /不要重做已经完成的外部副作用/);
+
+  const singleTurn = fakeHub();
+  const overflowFlag = join(home, "overflowed-once");
+  const script2 = `if [ ! -f ${JSON.stringify(overflowFlag)} ]; then touch ${JSON.stringify(overflowFlag)}; printf 'session=big-1\\nTURN-BEGAN\\n'; echo "context_length_exceeded" >&2; exit 1; fi; printf 'session=fresh-2\\n单轮溢出接力完成\\n'`;
+  singleTurn.jobs.push(job({ use: "scripted", command: [script2], session: null }));
+  const w2 = worker(singleTurn);
+  await until(w2, () => singleTurn.results.length === 1);
+  assert.deepEqual(
+    [singleTurn.results[0].outcome, singleTurn.results[0].summary, singleTurn.results[0].session],
+    ["done", "单轮溢出接力完成", "fresh-2"],
+  );
+
+  // Rolling over is capped at once per attempt so a perpetually overflowing prompt cannot loop forever.
+  const alwaysFull = fakeHub();
+  alwaysFull.jobs.push(
+    job({ use: "scripted", command: ['echo "prompt is too long" >&2; exit 1'], session: "old-loop" }),
+  );
+  const w3 = worker(alwaysFull);
+  await until(w3, () => alwaysFull.results.length === 1);
+  assert.equal(alwaysFull.results[0].outcome, "failed");
+  assert.match(alwaysFull.results[0].error!, /prompt is too long/);
+});
+
 test("a quota-limited receipt repair reports the reset only with a failed business result", async () => {
   const resets = "2026-11-06T05:50:00.000Z";
   for (const [original, limitedUntil, outcome, expected] of [

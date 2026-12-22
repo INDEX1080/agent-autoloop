@@ -16,7 +16,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { MAX_BODY, parseResult } from "../protocol/validate.ts";
-import { promptFor, readMessage, repairPrompt, resultFrom } from "../worker/contract.ts";
+import {
+  handoffPrompt,
+  isContextLimitError,
+  promptFor,
+  readMessage,
+  repairPrompt,
+  resultFrom,
+} from "../worker/contract.ts";
 
 const job = (over: object = {}) => ({
   run: 7,
@@ -305,4 +312,32 @@ test("asking for a rewrite says not to redo anything", () => {
   const text = repairPrompt("不是合法的 JSON");
   assert.match(text, /不是合法的 JSON/);
   assert.match(text, /不要重做/);
+});
+
+test("context-limit detection distinguishes overflow errors from quota or transient errors", () => {
+  for (const sample of [
+    "⚠ agent executor error: generating and executing: serializing trajectory: no messages fit within the context token budget",
+    "context_length_exceeded: maximum context length is 128000 tokens",
+    "prompt is too long: 210000 tokens > 200000 maximum",
+    "input length and max_tokens exceed context limit",
+  ]) {
+    assert.equal(isContextLimitError(sample), true, sample);
+  }
+  for (const other of [
+    undefined,
+    "",
+    "You've hit your 5-hour limit · resets 1:50pm",
+    "failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532",
+    "Client network socket disconnected before secure TLS connection was established",
+  ]) {
+    assert.equal(isContextLimitError(other), false, String(other));
+  }
+});
+
+test("handoff prompt names the old session, prevents redoing side effects, and keeps the original prompt", () => {
+  const text = handoffPrompt("原始任务说明", "sess-old-1", "no messages fit within the context token budget");
+  assert.match(text, /sess-old-1/);
+  assert.match(text, /上下文上限/);
+  assert.match(text, /不要重做已经完成的外部副作用/);
+  assert.ok(text.endsWith("原始任务说明"));
 });

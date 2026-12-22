@@ -25,7 +25,15 @@ import { commandLine, processCommand } from "../host/command.ts";
 import type { Job } from "../protocol/job.ts";
 import { addUsage, dateTime, type Notice, type Result } from "../protocol/validate.ts";
 import { adapterFor, type Adapter, type Reading, type Turn, type Usage } from "./agents.ts";
-import { fit, promptFor, readMessage, repairPrompt, resultFrom } from "./contract.ts";
+import {
+  fit,
+  handoffPrompt,
+  isContextLimitError,
+  promptFor,
+  readMessage,
+  repairPrompt,
+  resultFrom,
+} from "./contract.ts";
 import { loadUsage, saveUsage, usageDelta } from "./usage.ts";
 
 const RUNS = path.join(HOME, "worker", "runs");
@@ -495,16 +503,30 @@ export function createWorker({
     if (seen.error !== undefined || !seen.text?.trim()) {
       const error = seen.error || "没留下结果";
       if (entry.repairs) return discardReceipt(entry, adapter, error, seen.limitedUntil);
+      const contextFull = isContextLimitError(error);
       // The conversation may not be there to go on in, or something else has it open: this go carries on in a new one.
       // Not once the turn has started: a new one would do its work again. The hub tries again later, in this one.
+      // Context-window overflow is the one exception: retrying the same overfull session can never fit, so roll over
+      // once into a fresh session with explicit handoff guidance so it verifies live state before continuing.
       // Out of quota, a new one would fail the same way.
-      if (entry.resume && !entry.triedFresh && entry.repairs === 0 && !seen.started && !seen.limitedUntil) {
-        log(`run ${entry.run}: couldn't go on in ${entry.resume} (${error}); starting a new session`);
+      if (
+        !entry.triedFresh &&
+        entry.repairs === 0 &&
+        !seen.limitedUntil &&
+        ((entry.resume && !seen.started) || contextFull)
+      ) {
+        const previous = entry.resume ?? seen.session ?? null;
+        log(
+          contextFull
+            ? `run ${entry.run}: context limit reached${previous ? ` in ${previous}` : ""} (${error}); rolling over to a new session`
+            : `run ${entry.run}: couldn't go on in ${entry.resume} (${error}); starting a new session`,
+        );
         entry.triedFresh = true;
         entry.resume = null;
         entry.session = randomUUID();
+        const nextPrompt = contextFull ? handoffPrompt(entry.prompt, previous, error) : entry.prompt;
         try {
-          launch(entry, adapter, entry.prompt);
+          launch(entry, adapter, nextPrompt);
           return;
         } catch (failure) {
           return endWith(entry, { outcome: "failed", error: fit(String(failure), 500) });

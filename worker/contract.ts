@@ -114,6 +114,28 @@ export const repairPrompt = (problem: string) =>
   `你上一条消息的回执读不懂（${problem}）。你做过的事不要重做，也不要调用任何工具，` +
   "只把最后一条消息按格式重写一遍：第一行是结论，末尾一个标记为 agent-autoloop 的代码块，里面是合法的 JSON。";
 
+const CONTEXT_LIMIT =
+  /no messages fit within the context token budget|context_length_exceeded|maximum context length|context (?:window|limit|length) exceeded|exceeds? (?:the )?(?:model(?:'s)? )?context (?:window|limit|length)|prompt is too long|request too large|input(?: length)?[^.\n]*exceeds?[^.\n]*context|token (?:budget|limit) exceeded|too many tokens/i;
+
+/** An error saying the session's history no longer fits in the model's context window, so resuming it can't succeed. */
+export function isContextLimitError(error: string | undefined): boolean {
+  return Boolean(error && CONTEXT_LIMIT.test(error));
+}
+
+/** Prepend seamless-handoff guidance when a session hits its context limit and rolls over into a fresh one. */
+export function handoffPrompt(originalPrompt: string, previousSession: string | null, reason: string): string {
+  const prev = previousSession ? `上一个会话（${previousSession}）` : "上一个会话";
+  return [
+    `${prev}已达到上下文上限（${fit(reason.replace(/\s+/g, " ").trim(), 200)}），中台已自动为你开启全新会话接力。`,
+    "无缝衔接要求：",
+    "- 不要重做已经完成的外部副作用（如已提交、已推送、已发送的通知或已写入的结果）。",
+    "- 先读取本轮资料文件（context.json 里的 decided、open、answers、events），再核对目标目录/文件或远端的当前实际状态。",
+    "- 只从已核实的进度接着完成剩余步骤，并按下方原始任务要求正常验收与结案。",
+    "",
+    originalPrompt,
+  ].join("\n");
+}
+
 type Message = {
   outcome: "done" | "nothing" | "failed";
   summary?: string;
