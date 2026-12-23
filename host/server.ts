@@ -8,8 +8,8 @@ import * as hub from "./runtime.ts";
 import { AuthError, InputError, NotFound } from "../kernel/errors.ts";
 import { createHandler } from "../kernel/http.ts";
 
-/** Past this setTimeout fires at once. */
-const LONGEST_TIMER = 2147483647;
+/** Re-check the wall clock every minute so sleep or hibernate clock jumps never stall due schedules. */
+const LONGEST_TIMER = 60_000;
 const TICK_RETRY = 5_000;
 /** Quiet time after the last change to the rules file before it is read. */
 const RULES_SETTLE = 300;
